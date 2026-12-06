@@ -16,11 +16,11 @@ Open `http://127.0.0.1:8080` on the phone, or host the folder on GitHub Pages. A
 
 On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the icon is the pine notebook, and the app opens full screen. The same files work on iPad.
 
-The header shows `v0.2` and whether the device is online.
+The header shows `v0.3` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
-A trip has a name, a start date, and an end date. Daybook builds one day per date, up to 92 days. Shorten a trip and any item that no longer has a day moves to Ideas. Delete a trip to remove its items from this device.
+A trip has a name, a start date, and an end date. Daybook builds one day per date, up to 92 days. Shorten a trip and any item that no longer has a day moves to Ideas. Delete a trip to remove its items. Signed in, that removal is for the whole household. On this device only, it stays on this phone.
 
 The trip named **Sample trip (example data)** is fake. It is there so the screens are not empty. Delete it when you add a real trip. It does not come back unless you clear the site data or import a backup that still contains it.
 
@@ -38,7 +38,7 @@ The column heading shows that day's place, same as Overview. Tap the heading or 
 
 ### Recent changes
 
-**More → Recent changes** lists the last 50 adds, edits, deletes, and moves kept on this device. A move looks like `1:22 PM · Moved Reine: Tue 22 Dec -> Wed 23 Dec`. The newest move has **Undo** when that card is still where the move left it. The list is included in Export backup and is still there after a reload.
+**More → Recent changes** lists the last 50 adds, edits, deletes, and moves kept on this device. A move looks like `3:40 PM · Mitch moved Reine: Tue 22 Dec -> Wed 23 Dec` once you are signed in, or `1:22 PM · Moved Reine: Tue 22 Dec -> Wed 23 Dec` on this device only. The newest move has **Undo** when that card is still where the move left it. The list is included in Export backup and is still there after a reload.
 
 ### Items
 
@@ -48,23 +48,24 @@ Apple Maps and Google Maps open from the address or place. A map link you paste 
 
 ### Backup and OneNote
 
-Export backup downloads all trips, day places, and recent changes as JSON. Import backup replaces what is on this device. Copy day as text and Copy trip as text put a plain-text list on the clipboard for OneNote or a message. A day's place is included in that text when it has one.
+Export backup downloads all trips, day places, and recent changes as JSON. Import backup replaces what is on this device. Signed in, it asks before it replaces the household trips for everyone. Copy day as text and Copy trip as text put a plain-text list on the clipboard for OneNote or a message. A day's place is included in that text when it has one.
 
 Dates in the app are the phone’s local calendar dates.
 
 ## How data is stored
 
-The screens never talk to IndexedDB, localStorage, or the network. `js/app.js` calls a storage adapter:
+The screens never import Firebase. `js/app.js` calls a storage adapter:
 
 | Method | Role |
 | --- | --- |
 | `load()` | Return the whole household state. |
-| `save(state)` | Persist that state after every change. |
+| `save(state)` | Persist that state after every change. The cloud adapter writes only the trips, items, and changes that differ, in batches. |
 | `subscribe(listener)` | Call the listener when data changes somewhere else. Return an unsubscribe function. |
+| `onSync(listener)` | Optional. Report `synced`, `syncing`, `offline`, or `signed-out`, plus the Google account. |
 | `signIn()` | Optional. Firebase only. |
 | `signOut()` | Optional. Firebase only. |
 
-`load()` may reject with `error.code === "auth-required"` (nobody is signed in) or `"not-allowed"` (the Google account is not one of the four household emails). The local adapter never does that. The sign-in screen is already in the UI for when a remote adapter throws those codes.
+`load()` may reject with `error.code === "auth-required"` (nobody is signed in) or `"not-allowed"` (Firestore returned permission-denied). The local adapter never does that. There is no email list in this repository.
 
 State shape:
 
@@ -91,6 +92,7 @@ State shape:
     fromDay, toDay, // YYYY-MM-DD or null (Ideas)
     action,       // moved | edited | added | deleted
     itemId,
+    byName,       // first name, or "" on this device only
     positionsBefore, positionsAfter // moved only: [{ id, day, sortIndex }]
   }]
 }
@@ -98,59 +100,31 @@ State shape:
 
 `js/storage.js` exports `createLocalAdapter()` and `normalize()`. The local adapter writes one record: IndexedDB database `daybook`, object store `kv`, key `state`. If IndexedDB cannot open, it uses `localStorage` key `daybook-state-v1`. `subscribe()` does nothing, because only this device writes the data.
 
-Pass state through `normalize()` before rendering it and before saving it. That keeps a bad record from breaking the screens. A missing `changeLog` becomes `[]`, and a missing `dayLocations` becomes `{}`. Dates that are not `YYYY-MM-DD`, and blank places, are dropped. The log keeps the latest 50 entries.
+Pass state through `normalize()` before rendering it and before saving it. That keeps a bad record from breaking the screens. A missing `changeLog` becomes `[]`, and a missing `dayLocations` becomes `{}`. A missing `byName` becomes `""`. Dates that are not `YYYY-MM-DD`, and blank places, are dropped. The log keeps the latest 50 entries.
 
-## Add Firebase later
+## Household sync
 
-Do this yourself in the Firebase console. This repository does not create a project, an account, or any keys.
+Opening the site offers **Sign in with Google** or **Use on this device only**. This device only is the v0.2 IndexedDB copy. Export and Import work in both modes.
 
-1. Create a Firebase project and a Firestore database. `asia-southeast1` is the Singapore region.
-2. Enable Authentication → Google.
-3. Register a web app and copy its config.
-4. Put the four household Google emails in the config and in the security rules below. Replace every `person-*@example.com`. The rules are what actually keep other people out.
-5. Add `js/config.js` (do not commit real keys) and a script tag before the module in `index.html`:
+Signed in, Daybook reads and writes Cloud Firestore. Each record is its own document so two people can edit different items at the same time:
 
-```html
-<script src="js/config.js"></script>
-```
+| Path | Document |
+| --- | --- |
+| `households/reyes/trips/{tripId}` | Trip fields, including `dayLocations`. |
+| `households/reyes/items/{itemId}` | One itinerary item. |
+| `households/reyes/changes/{changeId}` | One recent-change entry, including `byName`. |
 
-```js
-window.DAYBOOK_FIREBASE = {
-  firebase: {
-    apiKey: "YOUR_API_KEY",
-    authDomain: "YOUR_PROJECT.firebaseapp.com",
-    projectId: "YOUR_PROJECT",
-    appId: "YOUR_APP_ID"
-  },
-  householdId: "home",
-  allowedEmails: [
-    "person-1@example.com",
-    "person-2@example.com",
-    "person-3@example.com",
-    "person-4@example.com"
-  ]
-};
-```
+A move updates every item whose day or order changed in one batched write. Listeners are `onSnapshot`. The cache is `persistentLocalCache` in single-tab mode, so the last synced plan opens with no network, edits queue, and they upload when the phone is online again. Multi-tab persistence is not used: it is unreliable in the iOS home-screen web app.
 
-6. Add `js/firebase-adapter.js` that exports `createFirebaseAdapter(config)`. `js/app.js` already does this when `window.DAYBOOK_FIREBASE` is set:
-
-```js
-const remote = await import("./firebase-adapter.js");
-return remote.createFirebaseAdapter(config);
-```
-
-No other screen should import Firebase. Vendor the Firebase scripts next to the app (so the service worker can cache them) or accept that the first online launch downloads them. Pinned CDN URLs are a network dependency; add every file you load to the `SHELL` list in `sw.js`.
-
-7. Bump `CACHE` in `sw.js` so phones pick up the new shell.
-
-Firestore security rules for a single household document:
+The public client config is `js/firebase-config.js` (`daybook-reyes`, household `reyes`). It is not a secret. Who may read or write is only the Firestore rules, which live in the Firebase console and are not in this repo. Paste this, and replace the four example addresses with the household Gmail accounts. Do not commit those addresses.
 
 ```
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedInHousehold() {
+    function isFamily() {
       return request.auth != null
+        && request.auth.token.email_verified == true
         && request.auth.token.email in [
           "person-1@example.com",
           "person-2@example.com",
@@ -158,109 +132,30 @@ service cloud.firestore {
           "person-4@example.com"
         ];
     }
-    match /households/{householdId} {
-      allow read, write: if signedInHousehold();
+    match /households/reyes/{document=**} {
+      allow read, write: if isFamily();
     }
   }
 }
 ```
 
-Adapter sketch (not shipped — it needs the Firebase SDK and the config above):
+A Google account that fails those rules sees "This Google account isn't on the Daybook household list" and can sign out. The app does not keep its own copy of the allowlist.
 
-```js
-import { initializeApp } from "firebase/app";
-import {
-  GoogleAuthProvider,
-  getAuth,
-  getRedirectResult,
-  onAuthStateChanged,
-  signInWithRedirect,
-  signOut,
-} from "firebase/auth";
-import {
-  doc,
-  getDoc,
-  initializeFirestore,
-  onSnapshot,
-  persistentLocalCache,
-  persistentMultipleTabManager,
-  setDoc,
-} from "firebase/firestore";
-import { normalize } from "./storage.js";
+After sign-in, if the household has no trips and this phone has real (non-sample) trips, Daybook asks "Upload this phone's trips to the household?" Saying no keeps the cloud empty and leaves the phone copy in place. If the cloud already has trips, those are what you see. The phone copy is not merged and not deleted. Import while signed in asks "Replace household trips for everyone?" before it overwrites the shared plan.
 
-function fail(code, message) {
-  const error = new Error(message);
-  error.code = code;
-  return error;
-}
+### Sign in on iPhone
 
-export function createFirebaseAdapter(config) {
-  const app = initializeApp(config.firebase);
-  const auth = getAuth(app);
-  const db = initializeFirestore(app, {
-    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-  });
-  const ref = doc(db, "households", config.householdId);
-  const allowed = config.allowedEmails.map((email) => email.toLowerCase());
+Sign-in uses `signInWithPopup` with `browserPopupRedirectResolver`, and the session is stored in IndexedDB (`indexedDBLocalPersistence`, then `browserLocalPersistence`). A redirect through `daybook-reyes.firebaseapp.com` is not used. Safari partitions storage for that other domain, so a redirect back to `borutes5.github.io` cannot see the result.
 
-  function assertAllowed(user) {
-    if (!user) throw fail("auth-required", "Sign in required");
-    const email = (user.email || "").toLowerCase();
-    if (!allowed.includes(email)) {
-      throw fail("not-allowed", "This Daybook is only for the four household Google accounts.");
-    }
-  }
+In Safari itself, the Google window is the reliable path. If the window is blocked or closed, Daybook asks you to allow pop-ups and try again.
 
-  async function currentUser() {
-    await getRedirectResult(auth).catch(() => {});
-    if (auth.currentUser) return auth.currentUser;
-    return new Promise((resolve) => {
-      const stop = onAuthStateChanged(auth, (user) => {
-        stop();
-        resolve(user);
-      });
-    });
-  }
+The home-screen icon is a separate app with its own storage. iOS often opens the Google account chooser in Safari, and that window cannot hand the result back to the icon. If the icon stays signed out, open `https://borutes5.github.io/daybook/` in Safari and sign in there. Use the icon only after a sign-in that finishes inside it. Adding the icon does not copy the Firebase session out of Safari, because that session is not a cookie.
 
-  return {
-    kind: "firebase",
-    async signIn() {
-      // Redirect, not a popup: iOS standalone home-screen apps block popups.
-      await signInWithRedirect(auth, new GoogleAuthProvider());
-    },
-    async signOut() {
-      await signOut(auth);
-    },
-    async load() {
-      const user = await currentUser();
-      assertAllowed(user);
-      const snap = await getDoc(ref);
-      if (!snap.exists()) {
-        const initial = { schemaVersion: 1, seeded: true, trips: [], items: [] };
-        await setDoc(ref, initial);
-        return initial;
-      }
-      return normalize(snap.data());
-    },
-    async save(state) {
-      const user = await currentUser();
-      assertAllowed(user);
-      await setDoc(ref, normalize({ ...state, schemaVersion: 1, seeded: true }));
-    },
-    subscribe(listener) {
-      return onSnapshot(ref, (snap) => {
-        if (snap.exists()) listener(normalize(snap.data()));
-      });
-    },
-  };
-}
-```
-
-`persistentLocalCache` is what lets Firestore answer from the phone after one successful online load. The client email check is only a courtesy; the security rules are the real lock. A household document stays far under Firestore’s 1MB limit.
+**More** shows "Signed in as <name>" and Sign out. The name on a change is the Google display name's first word, or the part of the email before `@`.
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.2.0`). After the first online open, Daybook loads and edits with no network. The online/offline dot follows `navigator.onLine`.
+`sw.js` caches the app shell (`daybook-v0.3.0`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Offline - changes will sync` until the queued edits upload.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 
@@ -270,7 +165,7 @@ When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phon
 
 ## Limits
 
-- Trips stay on this device until you export a backup or add the Firebase adapter.
+- On this device only, trips stay on this phone until you export a backup or upload them after signing in.
 - The form rejects trips longer than 92 days. A backup can still contain a longer trip; past 400 days the days are not drawn.
 - Map links are ordinary web addresses. The app drops anything that is not `http` or `https`.
-- There is no sharing, no accounts, and no analytics in the local app.
+- The local mode has no account. The shared mode is the household Google allowlist in the Firebase console, and nothing else.

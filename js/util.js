@@ -3,7 +3,7 @@
  * and can shift a Singapore evening onto the next day.
  */
 
-export const APP_VERSION = "0.2";
+export const APP_VERSION = "0.3";
 export const MAX_TRIP_DAYS = 92;
 export const MAX_RENDER_DAYS = 400;
 
@@ -86,6 +86,21 @@ export function eachDay(startISO, endISO) {
 export function formatDayHeading(iso) {
   const date = parseISODate(iso);
   return `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]}`;
+}
+
+/** One recent-changes line. A named editor reads `3:40 PM · Mitch moved Reine: …`. */
+export function formatChangeLine(entry) {
+  const time = formatClock(entry.at);
+  const named = Boolean(entry.byName);
+  const prefix = named ? `${time} · ${entry.byName} ` : `${time} · `;
+  if (entry.action === "moved") {
+    const from = entry.fromDay ? formatDayHeading(entry.fromDay) : "Ideas";
+    const to = entry.toDay ? formatDayHeading(entry.toDay) : "Ideas";
+    return `${prefix}${named ? "moved" : "Moved"} ${entry.title}: ${from} -> ${to}`;
+  }
+  if (entry.action === "added") return `${prefix}${named ? "added" : "Added"} ${entry.title}`;
+  if (entry.action === "deleted") return `${prefix}${named ? "deleted" : "Deleted"} ${entry.title}`;
+  return `${prefix}${named ? "edited" : "Edited"} ${entry.title}`;
 }
 
 /** Local time like `1:22 PM`, for the recent-changes list. */

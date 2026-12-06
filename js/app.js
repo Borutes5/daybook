@@ -17,7 +17,7 @@ import {
   dayToText,
   eachDay,
   escapeHtml,
-  formatClock,
+  formatChangeLine,
   formatDayHeading,
   formatRange,
   formatTimeSpan,
@@ -57,47 +57,48 @@ const ui = {
   arrange: false,
   expanded: null,
   online: true,
+  sync: "signed-out",
+  account: null,
   scrollToday: false,
   forceTop: false,
 };
 
+const LOCAL_MODE_KEY = "daybook-mode";
+
 let state = { schemaVersion: 1, seeded: true, trips: [], items: [], changeLog: [] };
 let adapter = null;
+let cloudAdapter = null;
 let wired = false;
-let listening = false;
+let stopData = () => {};
+let stopSync = () => {};
 let pendingImport = null;
+let pendingUpload = null;
 let toastTimer = 0;
-
-async function createAdapter() {
-  const config = globalThis.DAYBOOK_FIREBASE;
-  if (!config) return createLocalAdapter();
-  const remote = await import("./firebase-adapter.js");
-  return remote.createFirebaseAdapter(config);
-}
 
 async function boot() {
   ui.online = navigator.onLine;
-  try {
-    adapter = await createAdapter();
-  } catch (error) {
-    showFatal(error);
-    return;
-  }
   wire();
-  try {
-    state = normalize(await adapter.load());
-  } catch (error) {
-    if (error?.code === "auth-required" || error?.code === "not-allowed") {
-      showGate(error.code);
-      return;
+  registerSW();
+  const config = globalThis.DAYBOOK_FIREBASE;
+  if (config) {
+    try {
+      const remote = await import("./firebase-adapter.js");
+      cloudAdapter = await remote.createFirebaseAdapter(config);
+    } catch {
+      cloudAdapter = null;
     }
-    showFatal(error);
+  }
+  if (!cloudAdapter || localModeChosen()) {
+    await startLocal();
     return;
   }
-  listen();
-  restoreSession();
-  render();
-  registerSW();
+  adapter = cloudAdapter;
+  if (!cloudAdapter.currentUser()) {
+    showGate("auth-required");
+    return;
+  }
+  bindAdapter();
+  await enterShared();
 }
 
 function wire() {
@@ -136,13 +137,128 @@ function wire() {
   window.addEventListener("offline", setOnlineState);
 }
 
-function listen() {
-  if (listening) return;
-  listening = true;
-  adapter.subscribe((next) => {
+function localModeChosen() {
+  try {
+    return localStorage.getItem(LOCAL_MODE_KEY) === "local";
+  } catch {
+    return false;
+  }
+}
+
+function rememberLocalMode() {
+  try {
+    localStorage.setItem(LOCAL_MODE_KEY, "local");
+  } catch {
+    /* Private mode can refuse storage. The session still stays on this device. */
+  }
+}
+
+function forgetLocalMode() {
+  try {
+    localStorage.removeItem(LOCAL_MODE_KEY);
+  } catch {
+    /* Ignore. */
+  }
+}
+
+function bindAdapter() {
+  stopData();
+  stopSync();
+  stopData = () => {};
+  stopSync = () => {};
+  if (!adapter) return;
+  const unsubscribe = adapter.subscribe((next) => {
     state = normalize(next);
+    if (ui.screen === "gate") return;
     render();
   });
+  if (typeof unsubscribe === "function") stopData = unsubscribe;
+  if (typeof adapter.onSync === "function") {
+    const stop = adapter.onSync((status) => {
+      if (status?.errorCode === "not-allowed") {
+        showGate("not-allowed");
+        return;
+      }
+      if (adapter?.kind !== "firebase") return;
+      ui.sync = status?.mode || "signed-out";
+      ui.account = status?.account || null;
+      paintSync();
+    });
+    if (typeof stop === "function") stopSync = stop;
+  } else {
+    ui.sync = "signed-out";
+    ui.account = null;
+  }
+}
+
+async function startLocal() {
+  stopData();
+  stopSync();
+  if (cloudAdapter && typeof cloudAdapter.pause === "function") cloudAdapter.pause();
+  adapter = createLocalAdapter();
+  ui.sync = "signed-out";
+  ui.account = null;
+  ui.online = navigator.onLine;
+  try {
+    state = normalize(await adapter.load());
+  } catch (error) {
+    showFatal(error);
+    return;
+  }
+  bindAdapter();
+  restoreSession();
+  render();
+}
+
+async function enterShared() {
+  let cloud;
+  try {
+    cloud = normalize(await adapter.load());
+  } catch (error) {
+    if (error?.code === "not-allowed") {
+      showGate("not-allowed");
+      return;
+    }
+    if (error?.code === "auth-required") {
+      showGate("auth-required");
+      return;
+    }
+    showFatal(error);
+    return;
+  }
+  const upload = await localHousehold();
+  if (!cloud.trips.length && upload) {
+    state = cloud;
+    ui.screen = "trips";
+    ui.tripId = null;
+    ui.forceTop = true;
+    pendingUpload = upload;
+    render();
+    openUploadSheet(upload);
+    return;
+  }
+  state = cloud;
+  restoreSession();
+  render();
+}
+
+async function localHousehold() {
+  try {
+    const peeked = await createLocalAdapter().peek();
+    if (!peeked) return null;
+    const trips = peeked.trips.filter((trip) => !trip.sample);
+    if (!trips.length) return null;
+    const ids = new Set(trips.map((trip) => trip.id));
+    const items = peeked.items.filter((item) => ids.has(item.tripId));
+    const itemIds = new Set(items.map((item) => item.id));
+    return {
+      trips,
+      items,
+      changeLog: (peeked.changeLog || []).filter((entry) => !entry.itemId || itemIds.has(entry.itemId)),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function registerSW() {
@@ -157,10 +273,15 @@ function showFatal(error) {
 }
 
 function showGate(code) {
-  const message = code === "not-allowed"
-    ? "This Daybook is only for the four household Google accounts."
-    : "Sign in with a household Google account to open the shared trips.";
-  document.getElementById("app").innerHTML = `${headerHtml()}<main class="wrap gate" data-screen="gate"><h1>Shared trips</h1><p>${message}</p><button type="button" class="btn btn-primary btn-block" data-action="sign-in">Sign in with Google</button></main>`;
+  ui.screen = "gate";
+  const blocked = code === "not-allowed";
+  const message = blocked
+    ? "This Google account isn't on the Daybook household list"
+    : "Sign in with Google to keep one plan for the household. Or keep a copy on this device only.";
+  const primary = blocked
+    ? '<button type="button" class="btn btn-block" data-action="sign-out">Sign out</button>'
+    : '<button type="button" class="btn btn-primary btn-block" data-action="sign-in">Sign in with Google</button>';
+  document.getElementById("app").innerHTML = `${headerHtml()}<main class="wrap gate" data-screen="gate"><h1>Shared trips</h1><p>${message}</p>${primary}<button type="button" class="btn btn-block" data-action="use-local">Use on this device only</button></main>`;
 }
 
 function itemIdFrom(el) {
@@ -292,11 +413,56 @@ async function handleAction(action, el) {
     case "sign-in":
       await signIn();
       break;
-    case "sign-out":
-      if (typeof adapter.signOut === "function") {
-        await adapter.signOut();
-        showGate("auth-required");
+    case "use-local":
+      rememberLocalMode();
+      closeSheet();
+      await startLocal();
+      break;
+    case "choose-cloud":
+      forgetLocalMode();
+      if (!cloudAdapter) {
+        toast("Household sync is not set up on this copy.");
+        break;
       }
+      stopData();
+      stopSync();
+      adapter = cloudAdapter;
+      bindAdapter();
+      if (!cloudAdapter.currentUser()) {
+        showGate("auth-required");
+        break;
+      }
+      await enterShared();
+      break;
+    case "confirm-upload":
+      if (!pendingUpload) break;
+      state = normalize({
+        schemaVersion: 1,
+        seeded: true,
+        trips: pendingUpload.trips,
+        items: pendingUpload.items,
+        changeLog: pendingUpload.changeLog,
+      });
+      pendingUpload = null;
+      if (await commit("Trips uploaded")) {
+        restoreSession();
+        render();
+      }
+      break;
+    case "skip-upload":
+      pendingUpload = null;
+      closeSheet();
+      restoreSession();
+      render();
+      break;
+    case "sign-out":
+      forgetLocalMode();
+      pendingUpload = null;
+      if (typeof adapter.signOut === "function") await adapter.signOut();
+      ui.account = null;
+      ui.sync = "signed-out";
+      ui.screen = "gate";
+      showGate("auth-required");
       break;
     default:
       break;
@@ -323,11 +489,29 @@ function openTrip(id) {
 
 function setOnlineState() {
   ui.online = navigator.onLine;
+  paintSync();
+}
+
+function syncLabel(mode) {
+  if (mode === "offline") return "Offline - changes will sync";
+  if (mode === "syncing") return "Syncing...";
+  if (mode === "synced") return "Synced";
+  return "Signed out";
+}
+
+function syncOnlineFlag() {
+  if (ui.sync === "offline") return "0";
+  if (ui.sync === "signed-out") return ui.online ? "1" : "0";
+  return "1";
+}
+
+function paintSync() {
   const el = document.querySelector("[data-net]");
   if (!el) return;
-  el.dataset.online = ui.online ? "1" : "0";
+  el.dataset.online = syncOnlineFlag();
+  el.dataset.sync = ui.sync;
   const label = el.querySelector(".net-label");
-  if (label) label.textContent = ui.online ? "Online" : "Offline";
+  if (label) label.textContent = syncLabel(ui.sync);
 }
 
 function render() {
@@ -365,10 +549,8 @@ function headerHtml(inTrip) {
     : '<span class="back-spacer"></span>';
   const more = inTrip
     ? '<button type="button" class="text-btn" data-action="more-menu">More</button>'
-    : (typeof adapter?.signOut === "function"
-      ? '<button type="button" class="text-btn" data-action="sign-out">Sign out</button>'
-      : '<span class="back-spacer"></span>');
-  return `<header class="top"><div class="wrap top-inner">${back}<div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Daybook</span><span class="version">v${APP_VERSION}</span></div><p class="net" data-net data-online="${ui.online ? "1" : "0"}"><span class="dot" aria-hidden="true"></span><span class="net-label">${ui.online ? "Online" : "Offline"}</span></p>${more}</div></header>`;
+    : '<span class="back-spacer"></span>';
+  return `<header class="top"><div class="wrap top-inner">${back}<div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Daybook</span><span class="version">v${APP_VERSION}</span></div>${more}</div><p class="sync-status" data-net data-online="${syncOnlineFlag()}" data-sync="${escapeHtml(ui.sync)}"><span class="dot" aria-hidden="true"></span><span class="net-label">${escapeHtml(syncLabel(ui.sync))}</span></p></header>`;
 }
 
 function tripsHtml() {
@@ -376,7 +558,13 @@ function tripsHtml() {
   const cards = trips.length
     ? trips.map(tripCard).join("")
     : '<p class="empty">No trips yet. Add one when you are ready.</p>';
-  return `<main class="wrap" data-screen="trips"><p class="eyebrow">Household trips</p><h1>Trips</h1><p class="lede">${escapeHtml(HOUSEHOLD.join(", "))}</p><button type="button" class="btn btn-primary btn-block" data-action="new-trip">New trip</button><div class="trip-list">${cards}</div><div class="backup-row"><button type="button" class="btn" data-action="export">Export backup</button><button type="button" class="btn" data-action="import">Import backup</button></div></main>`;
+  const syncButton = cloudAdapter && adapter?.kind !== "firebase"
+    ? '<button type="button" class="btn btn-block" data-action="choose-cloud">Sign in to sync</button>'
+    : "";
+  const signedIn = ui.account
+    ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block" data-action="sign-out">Sign out</button>`
+    : "";
+  return `<main class="wrap" data-screen="trips"><p class="eyebrow">Household trips</p><h1>Trips</h1><p class="lede">${escapeHtml(HOUSEHOLD.join(", "))}</p><button type="button" class="btn btn-primary btn-block" data-action="new-trip">New trip</button><div class="trip-list">${cards}</div><div class="backup-row"><button type="button" class="btn" data-action="export">Export backup</button><button type="button" class="btn" data-action="import">Import backup</button></div>${syncButton}${signedIn}</main>`;
 }
 
 function tripCard(trip) {
@@ -581,7 +769,10 @@ function openMoveMenu(id) {
 function openMoreMenu() {
   const trip = currentTrip();
   if (!trip) return;
-  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2><button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+  const who = ui.account
+    ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block menu-btn" data-action="sign-out">Sign out</button>`
+    : "";
+  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2>${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
 }
 
 function changesHtml() {
@@ -600,13 +791,7 @@ function changesHtml() {
 }
 
 function formatChange(entry) {
-  const time = formatClock(entry.at);
-  if (entry.action === "moved") {
-    return `${time} · Moved ${entry.title}: ${dayLabel(entry.fromDay)} -> ${dayLabel(entry.toDay)}`;
-  }
-  if (entry.action === "added") return `${time} · Added ${entry.title}`;
-  if (entry.action === "deleted") return `${time} · Deleted ${entry.title}`;
-  return `${time} · Edited ${entry.title}`;
+  return formatChangeLine(entry);
 }
 
 function dayLabel(day) {
@@ -614,7 +799,11 @@ function dayLabel(day) {
 }
 
 function confirmDeleteTrip(trip) {
-  openSheet(`<h2 id="sheet-title">Delete this trip?</h2><p>${escapeHtml(trip.name)} and every item on it will be removed from this device.</p><button type="button" class="btn btn-danger btn-block" data-action="confirm-delete-trip" data-trip-id="${escapeHtml(trip.id)}">Delete trip</button><button type="button" class="btn btn-primary btn-block" data-action="close-sheet">Keep trip</button>`, "[data-action='close-sheet']");
+  const shared = adapter?.kind === "firebase";
+  const detail = shared
+    ? `${escapeHtml(trip.name)} and every item on it will be removed for everyone in the household.`
+    : `${escapeHtml(trip.name)} and every item on it will be removed from this device.`;
+  openSheet(`<h2 id="sheet-title">Delete this trip?</h2><p>${detail}</p><button type="button" class="btn btn-danger btn-block" data-action="confirm-delete-trip" data-trip-id="${escapeHtml(trip.id)}">Delete trip</button><button type="button" class="btn btn-primary btn-block" data-action="close-sheet">Keep trip</button>`, "[data-action='close-sheet']");
 }
 
 function confirmDeleteItem(id) {
@@ -936,7 +1125,12 @@ async function onImportFile(event) {
   }
   pendingImport = parsed;
   const count = parsed.trips.length;
-  openSheet(`<h2 id="sheet-title">Replace trips on this device?</h2><p>This backup has ${count} ${count === 1 ? "trip" : "trips"}. Importing replaces everything currently saved here.</p><button type="button" class="btn btn-primary btn-block" data-action="confirm-import">Import backup</button><button type="button" class="btn btn-block" data-action="close-sheet">Cancel</button>`, "[data-action='confirm-import']");
+  const shared = adapter?.kind === "firebase";
+  const title = shared ? "Replace household trips for everyone?" : "Replace trips on this device?";
+  const detail = shared
+    ? `This backup has ${count} ${count === 1 ? "trip" : "trips"}. Importing replaces the shared trips for the whole household.`
+    : `This backup has ${count} ${count === 1 ? "trip" : "trips"}. Importing replaces everything currently saved on this device.`;
+  openSheet(`<h2 id="sheet-title">${title}</h2><p>${detail}</p><button type="button" class="btn btn-primary btn-block" data-action="confirm-import">Import backup</button><button type="button" class="btn btn-block" data-action="close-sheet">Cancel</button>`, "[data-action='confirm-import']");
 }
 
 async function applyImport() {
@@ -984,9 +1178,14 @@ async function copyText(text) {
 async function commit(message) {
   try {
     state = normalize(state);
-    await adapter.save(state);
-  } catch {
-    toast("Could not save on this device.");
+    const saved = await adapter.save(state);
+    if (saved) state = normalize(saved);
+  } catch (error) {
+    if (error?.code === "not-allowed") {
+      showGate("not-allowed");
+      return false;
+    }
+    toast(error?.code === "auth-required" ? "Sign in to save to the household." : "Could not save on this device.");
     return false;
   }
   closeSheet();
@@ -996,16 +1195,16 @@ async function commit(message) {
 }
 
 async function signIn() {
-  if (typeof adapter.signIn !== "function") {
+  if (!cloudAdapter || typeof cloudAdapter.signIn !== "function") {
     toast("Sign-in is not set up on this copy.");
     return;
   }
+  adapter = cloudAdapter;
   try {
     await adapter.signIn();
-    state = normalize(await adapter.load());
-    listen();
-    restoreSession();
-    render();
+    forgetLocalMode();
+    bindAdapter();
+    await enterShared();
   } catch (error) {
     if (error?.code === "not-allowed") {
       showGate("not-allowed");
@@ -1013,6 +1212,11 @@ async function signIn() {
     }
     toast(error?.message || "Could not sign in.");
   }
+}
+
+function openUploadSheet(upload) {
+  const count = upload.trips.length;
+  openSheet(`<h2 id="sheet-title">Upload this phone's trips to the household?</h2><p>This phone has ${count} ${count === 1 ? "trip" : "trips"} that are not on the shared plan yet. Uploading adds them for everyone. The copy on this phone stays either way.</p><button type="button" class="btn btn-primary btn-block" data-action="confirm-upload">Upload trips</button><button type="button" class="btn btn-block" data-action="skip-upload">Not now</button>`, "[data-action='skip-upload']");
 }
 
 function toast(message, options = {}) {
@@ -1070,6 +1274,7 @@ function recordChange(entry) {
     toDay: entry.toDay ?? null,
     action: entry.action,
     itemId: entry.itemId || "",
+    byName: ui.account?.firstName || "",
     positionsBefore: entry.positionsBefore || [],
     positionsAfter: entry.positionsAfter || [],
   });

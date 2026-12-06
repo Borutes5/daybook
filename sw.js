@@ -1,6 +1,6 @@
 /* Daybook offline shell. Bump CACHE when you change any file in SHELL. */
 
-const CACHE = "daybook-v0.2.0";
+const CACHE = "daybook-v0.3.0";
 
 const SHELL = [
   "./",
@@ -10,6 +10,12 @@ const SHELL = [
   "./js/util.js",
   "./js/storage.js",
   "./js/drag.js",
+  "./js/sync.js",
+  "./js/firebase-config.js",
+  "./js/firebase-adapter.js",
+  "./vendor/firebase/firebase-app.js",
+  "./vendor/firebase/firebase-auth.js",
+  "./vendor/firebase/firebase-firestore.js",
   "./manifest.webmanifest",
   "./favicon.ico",
   "./icons/apple-touch-icon.png",

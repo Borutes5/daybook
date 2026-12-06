@@ -19,9 +19,10 @@
  *        dayLocations: { "YYYY-MM-DD": string }  (each value up to 80 characters)
  * Item:  id, tripId, day|null, time, endTime, title, category, place,
  *        address, mapLink, bookingRef, notes, sortIndex, createdAt, updatedAt
- * Change: id, at, title, fromDay|null, toDay|null, action, itemId,
+ * Change: id, at, title, fromDay|null, toDay|null, action, itemId, byName,
  *         positionsBefore, positionsAfter
  *         action is moved | edited | added | deleted
+ *         byName is the editor's first name, or "" on this device only
  *         positions* are [{ id, day|null, sortIndex }] and are kept for moved entries
  */
 
@@ -242,6 +243,7 @@ function normalizeChangeLog(raw) {
       toDay: isDate(entry.toDay) ? String(entry.toDay) : null,
       action,
       itemId: String(entry.itemId || "").trim(),
+      byName: String(entry.byName || "").trim().slice(0, 40),
       positionsBefore: moved ? normalizePositions(entry.positionsBefore) : [],
       positionsAfter: moved ? normalizePositions(entry.positionsAfter) : [],
     });
@@ -354,7 +356,16 @@ export function createLocalAdapter() {
       const next = normalize({ ...state, schemaVersion: 1, seeded: true });
       await writeRaw(next);
     },
+    async peek() {
+      const raw = await readRaw();
+      if (!raw) return null;
+      return normalize(raw);
+    },
     subscribe() {
+      return () => {};
+    },
+    onSync(listener) {
+      listener({ mode: "signed-out", account: null });
       return () => {};
     },
   };

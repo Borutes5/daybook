@@ -8,9 +8,11 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { normalize as normalizeState } from "../js/storage.js";
+import { diffById, firstNameFromAccount, householdPaths, mergeById } from "../js/sync.js";
 import {
   buildBackup,
   eachDay,
+  formatChangeLine,
   formatClock,
   formatDayHeading,
   inclusiveDays,
@@ -164,6 +166,47 @@ function checkModel() {
   assertUnit(!moveIsUndoable(items, entry), "spent move is not undoable");
   assertUnit(formatClock(new Date(2026, 11, 22, 13, 22).getTime()) === "1:22 PM", "afternoon clock");
   assertUnit(formatClock(new Date(2026, 11, 22, 0, 5).getTime()) === "12:05 AM", "midnight clock");
+  const named = normalizeState({
+    schemaVersion: 1,
+    trips: [{ id: "t", name: "Normandy", startDate: "2026-12-22", endDate: "2026-12-23" }],
+    items: [],
+    changeLog: [{
+      id: "named",
+      at: new Date(2026, 11, 22, 15, 40).getTime(),
+      title: "Reine",
+      fromDay: "2026-12-22",
+      toDay: "2026-12-23",
+      action: "moved",
+      itemId: "a",
+      byName: "  Mitch  ",
+    }],
+  });
+  assertUnit(named.changeLog[0].byName === "Mitch", "byName is trimmed");
+  assertUnit(
+    formatChangeLine(named.changeLog[0]) === "3:40 PM · Mitch moved Reine: Tue 22 Dec -> Wed 23 Dec",
+    `named change line was ${formatChangeLine(named.changeLog[0])}`,
+  );
+  const unnamed = { ...named.changeLog[0], byName: "" };
+  assertUnit(formatChangeLine(unnamed).includes("· Moved Reine:"), "local change line has no name");
+  const paths = householdPaths("reyes");
+  assertUnit(paths.trips === "households/reyes/trips", "trip path");
+  assertUnit(paths.items === "households/reyes/items", "item path");
+  assertUnit(paths.changes === "households/reyes/changes", "change path");
+  assertUnit(firstNameFromAccount({ displayName: "Mitch Reyes" }) === "Mitch", "display name");
+  assertUnit(firstNameFromAccount({ email: "mitch@example.com" }) === "mitch", "email local-part");
+  const diff = diffById(
+    [{ id: "a", title: "Old" }, { id: "b", title: "Stay" }],
+    [{ id: "a", title: "New" }, { id: "c", title: "Add" }],
+  );
+  assertUnit(diff.deletes.join() === "b", "diff deletes the missing doc");
+  assertUnit(diff.upserts.map((entry) => entry.id).join() === "a,c", "diff writes changed docs");
+  const merged = mergeById(
+    [{ id: "a", title: "Remote" }, { id: "b", title: "Stay" }, { id: "d", title: "Other" }],
+    [{ id: "a", title: "Old" }, { id: "b", title: "Stay" }],
+    [{ id: "a", title: "New" }, { id: "c", title: "Add" }],
+  );
+  const mergedIds = merged.map((entry) => `${entry.id}:${entry.title}`).sort().join();
+  assertUnit(mergedIds === "a:New,c:Add,d:Other", `merge kept the other edit: ${mergedIds}`);
 }
 
 function startServer() {
@@ -207,6 +250,13 @@ function track(page, errors, external) {
 }
 
 async function waitForApp(page) {
+  const gate = page.locator("[data-screen='gate']");
+  await gate.waitFor();
+  await page.getByRole("button", { name: "Sign in with Google" }).waitFor();
+  if ((await page.locator("[data-net] .net-label").innerText()) !== "Signed out") {
+    throw new Error(`expected Signed out, saw ${await page.locator("[data-net] .net-label").innerText()}`);
+  }
+  await page.getByRole("button", { name: "Use on this device only" }).click();
   await page.getByRole("heading", { name: "Trips" }).waitFor();
   await page.waitForFunction(() => navigator.serviceWorker?.controller);
   await page.waitForFunction(async () => {
@@ -214,8 +264,27 @@ async function waitForApp(page) {
     if (!keys.length) return false;
     const cache = await caches.open(keys[0]);
     const cached = await cache.keys();
-    return cached.some((request) => request.url.includes("js/app.js"));
+    const urls = cached.map((request) => request.url);
+    return urls.some((url) => url.includes("js/app.js"))
+      && urls.some((url) => url.includes("vendor/firebase/firebase-app.js"))
+      && urls.some((url) => url.includes("vendor/firebase/firebase-auth.js"))
+      && urls.some((url) => url.includes("vendor/firebase/firebase-firestore.js"));
   });
+  const vendor = await page.evaluate(async () => {
+    const names = ["firebase-app.js", "firebase-auth.js", "firebase-firestore.js"];
+    for (const name of names) {
+      const response = await fetch(`vendor/firebase/${name}`);
+      if (!response.ok) return `missing ${name}`;
+      const text = await response.text();
+      if (!text.includes("export")) return `empty ${name}`;
+    }
+    const adapter = await import("./js/firebase-adapter.js");
+    if (typeof adapter.createFirebaseAdapter !== "function") return "adapter";
+    const sync = await import("./js/sync.js");
+    if (sync.householdPaths("reyes").changes !== "households/reyes/changes") return "paths";
+    return "";
+  });
+  if (vendor) throw new Error(vendor);
 }
 
 async function holdCard(page, card) {
@@ -277,7 +346,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.2") throw new Error(`version label is ${version}`);
+  if (version !== "v0.3") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
