@@ -1,14 +1,16 @@
 /**
  * Pointer drag for the board. iOS Safari does not implement HTML5 drag and
- * drop for touch, so this uses pointer events:
- * - long-press (or a drag handle) picks a card up
+ * drop for touch, so this uses pointer events. Dragging only starts while the
+ * board is in Arrange mode (`data-arrange="1"`):
+ * - a still long-press (~500 ms) picks a card up
+ * - moving more than ~10 px before that cancels the press so a sideways
+ *   swipe scrolls the board instead of grabbing a card
  * - the board auto-scrolls when the pointer sits on either horizontal edge
  * - Escape or pointercancel puts the card back
  */
 
-const LONG_MS = 320;
+const LONG_MS = 500;
 const SLOP = 10;
-const HANDLE_SLOP = 8;
 
 export function installDrag(onDrop) {
   let active = null;
@@ -26,7 +28,9 @@ export function installDrag(onDrop) {
   }, { passive: false });
   document.addEventListener("click", (event) => {
     if (!suppressClick) return;
+    const onToast = Boolean(event.target.closest?.("#toast"));
     suppressClick = false;
+    if (onToast) return;
     event.preventDefault();
     event.stopPropagation();
   }, true);
@@ -41,13 +45,10 @@ export function installDrag(onDrop) {
     if (active) return;
     if (event.button != null && event.button !== 0) return;
     const card = event.target.closest?.("[data-item-id]");
-    if (!card || !card.closest("[data-board]")) return;
+    if (!card || !card.closest("[data-board][data-arrange='1']")) return;
     if (event.target.closest("[data-no-drag]")) return;
 
-    const fromHandle = Boolean(event.target.closest("[data-drag-handle]"));
-    if (fromHandle) event.preventDefault();
     const pointerId = event.pointerId;
-    const pointerType = event.pointerType || "mouse";
     const startX = event.clientX;
     const startY = event.clientY;
     let armed = true;
@@ -64,15 +65,7 @@ export function installDrag(onDrop) {
 
     const watchMove = (ev) => {
       if (!armed || ev.pointerId !== pointerId) return;
-      const distance = Math.hypot(ev.clientX - startX, ev.clientY - startY);
-      const mouseDrag = pointerType === "mouse" && distance > HANDLE_SLOP;
-      const handleDrag = fromHandle && distance > HANDLE_SLOP;
-      if (mouseDrag || handleDrag) {
-        disarm();
-        begin(card, ev, startX, startY);
-        return;
-      }
-      if (!fromHandle && pointerType !== "mouse" && distance > SLOP) disarm();
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > SLOP) disarm();
     };
 
     const watchUp = (ev) => {
@@ -85,7 +78,7 @@ export function installDrag(onDrop) {
       if (!armed) return;
       disarm();
       begin(card, { pointerId, clientX: startX, clientY: startY }, startX, startY);
-    }, fromHandle ? LONG_MS : LONG_MS);
+    }, LONG_MS);
 
     window.addEventListener("pointermove", watchMove);
     window.addEventListener("pointerup", watchUp);

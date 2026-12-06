@@ -14,10 +14,15 @@
  * needs Google sign-in, and { code: "not-allowed" } when the account is not
  * one of the four household emails. The local adapter never throws those.
  *
- * AppState: { schemaVersion: 1, seeded: boolean, trips: Trip[], items: Item[] }
- * Trip:  id, name, startDate, endDate, sample, createdAt, updatedAt
+ * AppState: { schemaVersion: 1, seeded: boolean, trips: Trip[], items: Item[], changeLog: Change[] }
+ * Trip:  id, name, startDate, endDate, dayLocations, sample, createdAt, updatedAt
+ *        dayLocations: { "YYYY-MM-DD": string }  (each value up to 80 characters)
  * Item:  id, tripId, day|null, time, endTime, title, category, place,
  *        address, mapLink, bookingRef, notes, sortIndex, createdAt, updatedAt
+ * Change: id, at, title, fromDay|null, toDay|null, action, itemId,
+ *         positionsBefore, positionsAfter
+ *         action is moved | edited | added | deleted
+ *         positions* are [{ id, day|null, sortIndex }] and are kept for moved entries
  */
 
 import { isDate, normalizeTime, sanitizeUrl } from "./util.js";
@@ -29,6 +34,10 @@ const LS_KEY = "daybook-state-v1";
 const CATEGORY_IDS = new Set(["flight", "hotel", "activity", "food", "transport", "note"]);
 
 const SAMPLE_TRIP_ID = "sample-trip";
+const MAX_LOCATION = 80;
+const MAX_CHANGES = 50;
+const MAX_POSITIONS = 500;
+const CHANGE_ACTIONS = new Set(["moved", "edited", "added", "deleted"]);
 
 function sampleState(now = Date.now()) {
   const trip = {
@@ -138,6 +147,7 @@ export function normalize(raw) {
       name: name.slice(0, 140),
       startDate,
       endDate,
+      dayLocations: normalizeDayLocations(entry.dayLocations),
       sample: Boolean(entry.sample),
       createdAt: finiteNumber(entry.createdAt),
       updatedAt: finiteNumber(entry.updatedAt),
@@ -178,7 +188,65 @@ export function normalize(raw) {
     seeded: raw?.seeded !== false,
     trips,
     items,
+    changeLog: normalizeChangeLog(raw?.changeLog),
   };
+}
+
+function normalizeDayLocations(raw) {
+  const locations = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return locations;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isDate(key)) continue;
+    const text = String(value ?? "").trim().replace(/\s+/g, " ");
+    if (!text) continue;
+    locations[key] = text.slice(0, MAX_LOCATION);
+    if (Object.keys(locations).length >= MAX_POSITIONS) break;
+  }
+  return locations;
+}
+
+function normalizePositions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const positions = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = String(entry.id || "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const sortIndex = Number(entry.sortIndex);
+    positions.push({
+      id,
+      day: isDate(entry.day) ? String(entry.day) : null,
+      sortIndex: Number.isFinite(sortIndex) ? sortIndex : 0,
+    });
+    if (positions.length >= MAX_POSITIONS) break;
+  }
+  return positions;
+}
+
+function normalizeChangeLog(raw) {
+  if (!Array.isArray(raw)) return [];
+  const changes = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const action = String(entry.action || "");
+    const title = String(entry.title || "").trim();
+    if (!CHANGE_ACTIONS.has(action) || !title) continue;
+    const moved = action === "moved";
+    changes.push({
+      id: String(entry.id || "").trim() || `change-${changes.length}-${finiteNumber(entry.at)}`,
+      at: finiteNumber(entry.at),
+      title: title.slice(0, 140),
+      fromDay: isDate(entry.fromDay) ? String(entry.fromDay) : null,
+      toDay: isDate(entry.toDay) ? String(entry.toDay) : null,
+      action,
+      itemId: String(entry.itemId || "").trim(),
+      positionsBefore: moved ? normalizePositions(entry.positionsBefore) : [],
+      positionsAfter: moved ? normalizePositions(entry.positionsAfter) : [],
+    });
+  }
+  return changes.slice(-MAX_CHANGES);
 }
 
 function finiteNumber(value) {
@@ -270,13 +338,13 @@ export function createLocalAdapter() {
     async load() {
       const raw = await readRaw();
       if (!raw) {
-        const initial = sampleState();
+        const initial = normalize(sampleState());
         await writeRaw(initial);
         return initial;
       }
       const state = normalize(raw);
       if (!state.seeded && state.trips.length === 0) {
-        const initial = sampleState();
+        const initial = normalize(sampleState());
         await writeRaw(initial);
         return initial;
       }

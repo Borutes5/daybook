@@ -1,6 +1,6 @@
 /* Daybook offline shell. Bump CACHE when you change any file in SHELL. */
 
-const CACHE = "daybook-v0.1.1";
+const CACHE = "daybook-v0.2.0";
 
 const SHELL = [
   "./",

@@ -3,7 +3,7 @@
  * and can shift a Singapore evening onto the next day.
  */
 
-export const APP_VERSION = "0.1";
+export const APP_VERSION = "0.2";
 export const MAX_TRIP_DAYS = 92;
 export const MAX_RENDER_DAYS = 400;
 
@@ -86,6 +86,17 @@ export function eachDay(startISO, endISO) {
 export function formatDayHeading(iso) {
   const date = parseISODate(iso);
   return `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]}`;
+}
+
+/** Local time like `1:22 PM`, for the recent-changes list. */
+export function formatClock(timestamp) {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return "";
+  let hours = date.getHours();
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const suffix = hours >= 12 ? "PM" : "AM";
+  hours = hours % 12 || 12;
+  return `${hours}:${minutes} ${suffix}`;
 }
 
 export function formatLongDate(iso) {
@@ -189,6 +200,8 @@ export function dayToText(trip, items, day) {
     ? `${formatDayHeading(day)} \u00b7 Day ${dayNumber(trip.startDate, day)}`
     : "Ideas";
   const lines = [heading];
+  const location = day ? String(trip.dayLocations?.[day] || "").trim() : "";
+  if (location) lines.push(location);
   if (!list.length) lines.push(day ? "(nothing planned)" : "(none)");
   else for (const item of list) lines.push(...itemBlock(item));
   return lines.join("\n");
@@ -211,5 +224,55 @@ export function buildBackup(state) {
     exportedAt: new Date().toISOString(),
     trips: state.trips,
     items: state.items,
+    changeLog: Array.isArray(state.changeLog) ? state.changeLog : [],
   };
+}
+
+/** Day and sortIndex for every item on a trip, so a move can be undone exactly. */
+export function itemPositions(items, tripId) {
+  return items
+    .filter((item) => item.tripId === tripId)
+    .map((item) => ({
+      id: item.id,
+      day: item.day ?? null,
+      sortIndex: item.sortIndex,
+    }));
+}
+
+function samePosition(item, pos) {
+  return (item.day ?? null) === (pos.day ?? null) && Number(item.sortIndex) === Number(pos.sortIndex);
+}
+
+/** A move can be undone when every card it touched is still where that move left it. */
+export function moveIsUndoable(items, entry) {
+  if (!entry || entry.action !== "moved" || !entry.itemId) return false;
+  if (!Array.isArray(entry.positionsBefore) || !entry.positionsBefore.length) return false;
+  if (!Array.isArray(entry.positionsAfter) || !entry.positionsAfter.length) return false;
+  if (!items.some((item) => item.id === entry.itemId)) return false;
+  const missingBefore = entry.positionsBefore.some((pos) => !items.some((item) => item.id === pos.id));
+  if (missingBefore) return false;
+  return entry.positionsAfter.every((pos) => {
+    const item = items.find((candidate) => candidate.id === pos.id);
+    return Boolean(item) && samePosition(item, pos);
+  });
+}
+
+/** The newest move whose cards have not been rearranged since. */
+export function latestUndoableChange(changes, items) {
+  if (!Array.isArray(changes)) return null;
+  for (let index = changes.length - 1; index >= 0; index -= 1) {
+    if (moveIsUndoable(items, changes[index])) return changes[index];
+  }
+  return null;
+}
+
+/** Put every card in `positionsBefore` back, including sortIndex. Returns false if it cannot. */
+export function undoMove(items, entry) {
+  if (!moveIsUndoable(items, entry)) return false;
+  for (const pos of entry.positionsBefore) {
+    const item = items.find((candidate) => candidate.id === pos.id);
+    item.day = pos.day ?? null;
+    item.sortIndex = Number(pos.sortIndex);
+  }
+  return true;
 }

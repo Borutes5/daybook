@@ -1,6 +1,6 @@
 # Daybook
 
-A small travel itinerary for Denn, Mitch, Mika, and Maxine. It is a static site: open it in Safari, add it to the iPhone home screen, and edit the plan when something changes. There is no build step and no account in v0.1.
+A small travel itinerary for Denn, Mitch, Mika, and Maxine. It is a static site: open it in Safari, add it to the iPhone home screen, and edit the plan when something changes. There is no build step and no account.
 
 Daybook replaces a cluttered itinerary app and the old OneNote lists. The overview is one row per date. The board is one column per day when you want to move things around.
 
@@ -16,7 +16,7 @@ Open `http://127.0.0.1:8080` on the phone, or host the folder on GitHub Pages. A
 
 On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the icon is the pine notebook, and the app opens full screen. The same files work on iPad.
 
-The header shows `v0.1` and whether the device is online.
+The header shows `v0.2` and whether the device is online.
 
 ### Trips
 
@@ -26,9 +26,19 @@ The trip named **Sample trip (example data)** is fake. It is there so the screen
 
 ### Overview and board
 
-Overview is the default. A row looks like `Sat 19 Dec · Day 1` and lists each item as a time and a title. Tap the date to open the place, notes, booking ref, and map buttons. Tap the date again to close it. While a trip is in progress, today is highlighted and scrolled into view.
+Overview is the default. A row looks like `Sat 19 Dec · Day 1` and lists each item as a time and a title. If that day has a place, it sits on the next line in grey. Tap the date to open the place, notes, booking ref, and map buttons. Tap the date again to close it. While a trip is in progress, today is highlighted and scrolled into view. A long-press on a day or an item row does not select the text. Notes inside an open day still do.
 
-Board is one column per day, plus **Ideas / Parking lot** for items with no day. Hold a card to drag it, including onto another day. Holding near the left or right edge scrolls the board. If a drag is awkward, use **Move** on the card: Move up, Move down, or Move to day….
+Board is one column per day, plus **Ideas / Parking lot** for items with no day. The board starts locked, so scrolling sideways does not pick up a card. A tap still opens the item. **Move** still works: Move up, Move down, or Move to day….
+
+**Arrange** unlocks dragging. The button then reads **Done**, the cards pick up a highlight, and the banner says `Arranging - hold a card to drag`. Hold a card still for about half a second, then drag it, including onto another day. Holding near the left or right edge scrolls the board. If your finger moves before the hold finishes, the board scrolls and the card stays put. **Done**, leaving the board, or leaving the trip locks it again.
+
+After a drag or Move to a day, a toast stays for about six seconds: `Moved <title> to <day> · Undo`. Undo puts that card back on the same day, in the same order.
+
+The column heading shows that day's place, same as Overview. Tap the heading or **Place** to set or clear it. A place can be about 80 characters.
+
+### Recent changes
+
+**More → Recent changes** lists the last 50 adds, edits, deletes, and moves kept on this device. A move looks like `1:22 PM · Moved Reine: Tue 22 Dec -> Wed 23 Dec`. The newest move has **Undo** when that card is still where the move left it. The list is included in Export backup and is still there after a reload.
 
 ### Items
 
@@ -38,7 +48,7 @@ Apple Maps and Google Maps open from the address or place. A map link you paste 
 
 ### Backup and OneNote
 
-Export backup downloads all trips as JSON. Import backup replaces what is on this device. Copy day as text and Copy trip as text put a plain-text list on the clipboard for OneNote or a message.
+Export backup downloads all trips, day places, and recent changes as JSON. Import backup replaces what is on this device. Copy day as text and Copy trip as text put a plain-text list on the clipboard for OneNote or a message. A day's place is included in that text when it has one.
 
 Dates in the app are the phone’s local calendar dates.
 
@@ -64,6 +74,7 @@ State shape:
   seeded: true,
   trips: [{
     id, name, startDate, endDate, // YYYY-MM-DD
+    dayLocations, // { "YYYY-MM-DD": "text" }, each text up to 80 characters
     sample, createdAt, updatedAt
   }],
   items: [{
@@ -73,13 +84,21 @@ State shape:
     title, category, // flight | hotel | activity | food | transport | note
     place, address, mapLink, bookingRef, notes,
     sortIndex, createdAt, updatedAt
+  }],
+  changeLog: [{
+    id, at,       // timestamp in ms
+    title,        // item title
+    fromDay, toDay, // YYYY-MM-DD or null (Ideas)
+    action,       // moved | edited | added | deleted
+    itemId,
+    positionsBefore, positionsAfter // moved only: [{ id, day, sortIndex }]
   }]
 }
 ```
 
 `js/storage.js` exports `createLocalAdapter()` and `normalize()`. The local adapter writes one record: IndexedDB database `daybook`, object store `kv`, key `state`. If IndexedDB cannot open, it uses `localStorage` key `daybook-state-v1`. `subscribe()` does nothing, because only this device writes the data.
 
-Pass state through `normalize()` before rendering it and before saving it. That keeps a bad record from breaking the screens.
+Pass state through `normalize()` before rendering it and before saving it. That keeps a bad record from breaking the screens. A missing `changeLog` becomes `[]`, and a missing `dayLocations` becomes `{}`. Dates that are not `YYYY-MM-DD`, and blank places, are dropped. The log keeps the latest 50 entries.
 
 ## Add Firebase later
 
@@ -241,7 +260,7 @@ export function createFirebaseAdapter(config) {
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.1.1`). After the first online open, Daybook loads and edits with no network. The online/offline dot follows `navigator.onLine`.
+`sw.js` caches the app shell (`daybook-v0.2.0`). After the first online open, Daybook loads and edits with no network. The online/offline dot follows `navigator.onLine`.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 
@@ -249,7 +268,7 @@ When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phon
 
 `icons/` and `favicon.ico` are already generated. `python3 scripts/make-icons.py` redraws them.
 
-## Limits in v0.1
+## Limits
 
 - Trips stay on this device until you export a backup or add the Firebase adapter.
 - The form rejects trips longer than 92 days. A backup can still contain a longer trip; past 400 days the days are not drawn.

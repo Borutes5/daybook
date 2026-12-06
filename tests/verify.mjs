@@ -7,7 +7,20 @@ import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
-import { eachDay, formatDayHeading, inclusiveDays, sanitizeUrl, tripToText } from "../js/util.js";
+import { normalize as normalizeState } from "../js/storage.js";
+import {
+  buildBackup,
+  eachDay,
+  formatClock,
+  formatDayHeading,
+  inclusiveDays,
+  itemPositions,
+  latestUndoableChange,
+  moveIsUndoable,
+  sanitizeUrl,
+  tripToText,
+  undoMove,
+} from "../js/util.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const MIME = {
@@ -55,6 +68,102 @@ function checkDates() {
   assertUnit(text.includes("09:30  Example flight to Sample City  [Flight]  DEMO-1001"), "trip text has the item");
   assertUnit(text.includes("Ideas"), "trip text has the parking lot");
   assertUnit(!text.includes("<"), "trip text is plain");
+}
+
+function checkModel() {
+  const long = "x".repeat(120);
+  const trips = [{
+    id: "t",
+    name: "Normandy",
+    startDate: "2026-12-19",
+    endDate: "2026-12-23",
+    dayLocations: {
+      "2026-12-19": "  Rouen  ",
+      "2026-12-20": long,
+      nope: "drop me",
+      "2026-02-31": "bad date",
+      "2026-12-21": "   ",
+    },
+  }];
+  const changes = [];
+  for (let i = 0; i < 60; i += 1) {
+    changes.push({
+      id: `c${i}`,
+      at: i + 1,
+      title: `Item ${i}`,
+      fromDay: "2026-12-19",
+      toDay: "2026-12-20",
+      action: "moved",
+      itemId: "a",
+      positionsBefore: [{ id: "a", day: "2026-12-19", sortIndex: i }],
+      positionsAfter: [{ id: "a", day: "2026-12-20", sortIndex: 0 }],
+    });
+  }
+  changes.push({ action: "nope", title: "no" });
+  const state = normalizeState({ schemaVersion: 1, trips, items: [], changeLog: changes });
+  assertUnit(state.trips[0].dayLocations["2026-12-19"] === "Rouen", "location trimmed");
+  assertUnit(state.trips[0].dayLocations["2026-12-20"].length === 80, "location capped at 80");
+  assertUnit(
+    Object.keys(state.trips[0].dayLocations).join() === "2026-12-19,2026-12-20",
+    "invalid day locations dropped",
+  );
+  assertUnit(state.changeLog.length === 50, "change log keeps the last 50");
+  assertUnit(state.changeLog[0].id === "c10", "oldest changes dropped");
+  assertUnit(state.changeLog.at(-1).action === "moved", "move action kept");
+  const bare = normalizeState({ schemaVersion: 1, trips: state.trips, items: [] });
+  assertUnit(Array.isArray(bare.changeLog) && bare.changeLog.length === 0, "missing change log becomes []");
+  assertUnit(bare.trips[0].dayLocations["2026-12-19"] === "Rouen", "day locations survive normalize");
+  const roundTrip = normalizeState({
+    schemaVersion: 1,
+    trips,
+    items: [],
+    changeLog: [{
+      id: "m1",
+      at: 10,
+      title: "Reine",
+      fromDay: "2026-12-19",
+      toDay: null,
+      action: "moved",
+      itemId: "a",
+      positionsBefore: [{ id: "a", day: "2026-12-19", sortIndex: 3 }],
+      positionsAfter: [{ id: "a", day: null, sortIndex: 1 }, { id: "", sortIndex: 0 }],
+    }],
+  });
+  assertUnit(roundTrip.changeLog[0].toDay === null, "ideas day stays null");
+  assertUnit(roundTrip.changeLog[0].positionsBefore[0].sortIndex === 3, "undo snapshot kept");
+  assertUnit(roundTrip.changeLog[0].positionsAfter.length === 1, "blank position dropped");
+  assertUnit(roundTrip.changeLog[0].positionsAfter[0].day === null, "null day kept on snapshot");
+  const backup = buildBackup(state);
+  assertUnit(Array.isArray(backup.changeLog) && backup.changeLog.length === 50, "backup includes the change log");
+  assertUnit(backup.trips[0].dayLocations["2026-12-19"] === "Rouen", "backup includes day locations");
+
+  const items = [
+    { id: "a", tripId: "t", day: "2026-12-22", sortIndex: 2, title: "Reine" },
+    { id: "b", tripId: "t", day: "2026-12-22", sortIndex: 5, title: "Other" },
+  ];
+  const before = itemPositions(items, "t");
+  items[0].day = "2026-12-23";
+  items[0].sortIndex = 0;
+  items[1].sortIndex = 0;
+  const after = itemPositions(items, "t");
+  const entry = {
+    id: "move-1",
+    action: "moved",
+    itemId: "a",
+    title: "Reine",
+    fromDay: "2026-12-22",
+    toDay: "2026-12-23",
+    positionsBefore: before,
+    positionsAfter: after,
+  };
+  assertUnit(moveIsUndoable(items, entry), "fresh move can be undone");
+  assertUnit(latestUndoableChange([entry], items)?.id === "move-1", "latest undoable move");
+  assertUnit(undoMove(items, entry), "undo applies");
+  assertUnit(items[0].day === "2026-12-22" && items[0].sortIndex === 2, "undo restores day and sortIndex");
+  assertUnit(items[1].day === "2026-12-22" && items[1].sortIndex === 5, "undo restores the other card exactly");
+  assertUnit(!moveIsUndoable(items, entry), "spent move is not undoable");
+  assertUnit(formatClock(new Date(2026, 11, 22, 13, 22).getTime()) === "1:22 PM", "afternoon clock");
+  assertUnit(formatClock(new Date(2026, 11, 22, 0, 5).getTime()) === "12:05 AM", "midnight clock");
 }
 
 function startServer() {
@@ -168,7 +277,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.1") throw new Error(`version label is ${version}`);
+  if (version !== "v0.2") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -255,12 +364,163 @@ async function runPhone(page) {
   await page.getByRole("button", { name: "Close" }).click();
   const lunchOrder = await page.locator('[data-column][data-day="2026-12-06"] article[data-item-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.itemId));
   if (lunchOrder[0] !== "sample-lunch") throw new Error(`move up failed: ${lunchOrder.join(",")}`);
+  if (await page.locator("[data-board]").getAttribute("data-arrange") !== "0") {
+    throw new Error("board is not locked by default");
+  }
+  if ((await page.getByRole("button", { name: "Arrange", exact: true }).count()) !== 1) {
+    throw new Error("Arrange toggle is missing");
+  }
+
+  const lockedDrag = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const card = document.querySelector('article[data-item-id="sample-flight"]');
+    const rect = card.getBoundingClientRect();
+    const pointerId = 11;
+    const fire = (type, x, y) => {
+      const target = type === "pointerdown" ? card : window;
+      target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        pointerId,
+        pointerType: "touch",
+        isPrimary: true,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+      }));
+    };
+    const x = Math.min(Math.max(rect.left + 80, 24), window.innerWidth - 24);
+    const y = Math.min(Math.max(rect.top + rect.height / 2, 80), window.innerHeight - 40);
+    fire("pointerdown", x, y);
+    await sleep(800);
+    const dragging = document.body.dataset.dragging === "1";
+    fire("pointerup", x, y);
+    return dragging;
+  });
+  if (lockedDrag) throw new Error("locked board started a drag");
+
+  const placedBefore = await page.locator("[data-board] article[data-item-id]").evaluateAll((nodes) => nodes.map((node) => `${node.closest("[data-column]").dataset.day}:${node.dataset.itemId}`));
+  await page.locator("[data-board-scroll]").evaluate((el) => { el.scrollLeft = 180; });
+  const scrolled = await page.locator("[data-board-scroll]").evaluate((el) => el.scrollLeft);
+  if (scrolled < 100) throw new Error(`locked board did not scroll (${scrolled})`);
+  const placedAfter = await page.locator("[data-board] article[data-item-id]").evaluateAll((nodes) => nodes.map((node) => `${node.closest("[data-column]").dataset.day}:${node.dataset.itemId}`));
+  if (placedBefore.join("|") !== placedAfter.join("|")) {
+    throw new Error("horizontal scroll moved cards");
+  }
+
+  await page.locator('article[data-item-id="sample-hotel"] [data-action="move-menu"]').click();
+  await page.getByRole("button", { name: "Mon 7 Dec · Day 3" }).click();
+  await page.getByRole("status").getByText("Moved Check in at Example Hotel to Mon 7 Dec").waitFor();
+  await page.getByRole("status").getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => {
+    const card = document.querySelector('article[data-item-id="sample-hotel"]');
+    return card?.closest("[data-column]")?.dataset.day === "2026-12-05";
+  });
+  if (await columnOf(page, "sample-hotel") !== "2026-12-05") {
+    throw new Error(`undo did not restore the hotel day, it is on ${await columnOf(page, "sample-hotel")}`);
+  }
+  const undoneOrder = await page.locator('[data-column][data-day="2026-12-05"] article[data-item-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.itemId));
+  if (undoneOrder[0] !== "sample-flight" || undoneOrder[1] !== "sample-hotel") {
+    throw new Error(`undo did not restore sort order: ${undoneOrder.join(",")}`);
+  }
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("heading", { name: "Recent changes" }).waitFor();
+  await page.getByText(/1?\d:\d{2} (AM|PM) · Moved Check in at Example Hotel: Sat 5 Dec -> Mon 7 Dec/).waitFor();
+  if ((await page.locator(".change-log [data-action='undo-change']").count()) !== 1) {
+    throw new Error("recent changes should offer undo for the latest move only");
+  }
+  await page.getByRole("button", { name: "Close" }).click();
+
+  await page.getByRole("button", { name: "Edit location for Sat 5 Dec" }).click();
+  await page.locator("#day-location").fill("Sample City Centre");
+  await page.locator("#location-form button[type='submit']").click();
+  await page.locator('[data-column][data-day="2026-12-05"] .day-location').waitFor();
+  const boardLocation = (await page.locator('[data-column][data-day="2026-12-05"] .day-location').innerText()).trim();
+  if (boardLocation !== "Sample City Centre") throw new Error(`board location is ${boardLocation}`);
+  if (await page.locator('[data-column][data-day="2026-12-06"] .day-location').count()) {
+    throw new Error("empty day location was shown on the board");
+  }
+
+  await page.getByRole("tab", { name: "Overview" }).click();
+  const overviewLocation = (await page.locator('[data-day="2026-12-05"] .day-location').innerText()).trim();
+  if (overviewLocation !== "Sample City Centre") throw new Error(`overview location is ${overviewLocation}`);
+  if (await page.locator('[data-day="2026-12-06"] .day-location').count()) {
+    throw new Error("empty day location was shown on the overview");
+  }
+  const rowSelect = await page.locator('[data-day="2026-12-06"] .summary-line').first().evaluate((el) => getComputedStyle(el).userSelect);
+  const headerSelect = await page.locator('[data-day="2026-12-06"] .day-toggle').evaluate((el) => getComputedStyle(el).userSelect);
+  if (rowSelect !== "none" || headerSelect !== "none") {
+    throw new Error(`overview text can be selected (row ${rowSelect}, header ${headerSelect})`);
+  }
+  const selectionCss = await page.evaluate(async () => (await fetch("./css/app.css")).text());
+  if (!selectionCss.includes("-webkit-user-select: none") || !selectionCss.includes("-webkit-touch-callout: none")) {
+    throw new Error("overview rows are missing the iOS selection lock");
+  }
+  if (await page.locator('section[data-day="2026-12-05"]').getAttribute("data-expanded") !== "1") {
+    await page.locator('section[data-day="2026-12-05"] .day-toggle').click();
+  }
+  await page.locator('[data-day="2026-12-05"] .notes').waitFor();
+  const notesSelect = await page.locator('[data-day="2026-12-05"] .notes').evaluate((el) => getComputedStyle(el).userSelect);
+  if (notesSelect === "none") throw new Error("notes inside an open day are not selectable");
+
+  await page.getByRole("tab", { name: "Board" }).click();
+  await page.getByRole("button", { name: "Arrange", exact: true }).click();
+  await page.getByRole("button", { name: "Done", exact: true }).waitFor();
+  await page.getByText("Arranging - hold a card to drag", { exact: true }).waitFor();
+  if (await page.locator("[data-board]").getAttribute("data-arrange") !== "1") {
+    throw new Error("Arrange did not unlock the board");
+  }
+  await page.locator("[data-board-scroll]").evaluate((el) => { el.scrollLeft = 0; });
+  const swipeDrag = await page.evaluate(async () => {
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const card = document.querySelector('article[data-item-id="sample-flight"]');
+    const start = card.getBoundingClientRect();
+    const pointerId = 9;
+    const fire = (type, x, y) => {
+      const target = type === "pointerdown" ? card : window;
+      target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        pointerId,
+        pointerType: "touch",
+        isPrimary: true,
+        clientX: x,
+        clientY: y,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+      }));
+    };
+    const x = Math.min(start.left + start.width / 2, window.innerWidth - 30);
+    const y = start.top + start.height / 2;
+    fire("pointerdown", x, y);
+    await sleep(40);
+    fire("pointermove", x + 36, y);
+    await sleep(700);
+    const dragging = document.body.dataset.dragging === "1";
+    fire("pointerup", x + 36, y);
+    return dragging;
+  });
+  if (swipeDrag) throw new Error("a sideways swipe in Arrange started a drag");
+  if (await columnOf(page, "sample-flight") !== "2026-12-05") throw new Error("a sideways swipe moved the flight");
 
   await page.locator("[data-board-scroll]").evaluate((el) => { el.scrollLeft = 0; });
   const flightBox = await page.locator('article[data-item-id="sample-flight"]').boundingBox();
   await drag(page, page.locator('article[data-item-id="sample-hotel"]'), flightBox.x + flightBox.width / 2, flightBox.y + 8);
   const dayOne = await page.locator('[data-column][data-day="2026-12-05"] article[data-item-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.itemId));
   if (dayOne[0] !== "sample-hotel") throw new Error(`within-day drag failed: ${dayOne.join(",")}`);
+  await page.getByRole("status").getByText("Moved Check in at Example Hotel to Sat 5 Dec").waitFor();
+  await page.getByRole("status").getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => {
+    const ids = [...document.querySelectorAll('[data-column][data-day="2026-12-05"] article[data-item-id]')].map((node) => node.dataset.itemId);
+    return ids[0] === "sample-flight" && ids[1] === "sample-hotel";
+  });
+  const dragUndone = await page.locator('[data-column][data-day="2026-12-05"] article[data-item-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.itemId));
+  if (dragUndone[0] !== "sample-flight" || dragUndone[1] !== "sample-hotel") {
+    throw new Error(`drag undo did not restore order: ${dragUndone.join(",")}`);
+  }
 
   await dragToColumn(
     page,
@@ -298,7 +558,7 @@ async function runPhone(page) {
     };
     const downX = Math.min(start.left + start.width / 2, 180);
     fire("pointerdown", downX, start.top + start.height / 2, card);
-    await sleep(450);
+    await sleep(800);
     const landed = ideas.getBoundingClientRect();
     const dropX = landed.left + 48;
     const dropY = landed.top + 180;
@@ -338,6 +598,11 @@ async function runPhone(page) {
   const backupPath = await download.path();
   const backup = JSON.parse(await readFile(backupPath, "utf8"));
   if (!backup.trips.some((trip) => trip.name === "Round trip marker")) throw new Error("export missed the marker trip");
+  if (!Array.isArray(backup.changeLog) || !backup.changeLog.length) throw new Error("export missed the change log");
+  const exportedSample = backup.trips.find((trip) => trip.sample);
+  if (exportedSample?.dayLocations?.["2026-12-05"] !== "Sample City Centre") {
+    throw new Error("export missed the day location");
+  }
 
   await page.getByRole("button", { name: /Round trip marker/ }).click();
   await page.getByRole("button", { name: "More" }).click();
@@ -384,6 +649,13 @@ async function runPhone(page) {
   await page.context().setOffline(true);
   await page.reload();
   await page.getByText("Offline note").waitFor();
+  if ((await page.locator('[data-day="2026-12-05"] .day-location').innerText()).trim() !== "Sample City Centre") {
+    throw new Error("day location did not survive reload");
+  }
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("heading", { name: "Recent changes" }).waitFor();
+  if ((await page.locator(".change-log li").count()) < 1) throw new Error("change log did not survive reload");
+  await page.getByRole("button", { name: "Close" }).click();
   if (await page.locator("[data-net]").getAttribute("data-online") !== "0") throw new Error("offline indicator did not flip");
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByText("Sample trip (example data)").waitFor();
@@ -399,6 +671,7 @@ async function runTablet(page) {
   await page.getByText("5 Gallery Lane, Sample City").waitFor();
   await page.screenshot({ path: "/tmp/daybook-ipad-overview.png" });
   await page.getByRole("tab", { name: "Board" }).click();
+  await page.getByRole("button", { name: "Arrange", exact: true }).click();
   const columns = await page.locator("[data-column]").count();
   if (columns < 4) throw new Error(`expected 4 columns, saw ${columns}`);
   const first = await page.locator("[data-column]").nth(0).boundingBox();
@@ -415,6 +688,7 @@ async function runTablet(page) {
 
 async function main() {
   checkDates();
+  checkModel();
   const { server, origin } = await startServer();
   const browser = await chromium.launch({
     headless: true,

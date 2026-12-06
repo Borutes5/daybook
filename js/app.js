@@ -7,6 +7,7 @@ import { installDrag } from "./drag.js";
 import { createLocalAdapter, normalize } from "./storage.js";
 import {
   CATEGORIES,
+  APP_VERSION,
   MAX_RENDER_DAYS,
   MAX_TRIP_DAYS,
   bucketDay,
@@ -16,11 +17,15 @@ import {
   dayToText,
   eachDay,
   escapeHtml,
+  formatClock,
   formatDayHeading,
   formatRange,
   formatTimeSpan,
   inclusiveDays,
+  isDate,
+  itemPositions,
   itemsOnDay,
+  latestUndoableChange,
   mapLinks,
   normalizeTime,
   sanitizeUrl,
@@ -29,6 +34,7 @@ import {
   tripIncludesToday,
   tripToText,
   uid,
+  undoMove,
 } from "./util.js";
 
 const HOUSEHOLD = ["Denn", "Mitch", "Mika", "Maxine"];
@@ -48,13 +54,14 @@ const ui = {
   screen: "trips",
   tripId: null,
   view: "overview",
+  arrange: false,
   expanded: null,
   online: true,
   scrollToday: false,
   forceTop: false,
 };
 
-let state = { schemaVersion: 1, seeded: true, trips: [], items: [] };
+let state = { schemaVersion: 1, seeded: true, trips: [], items: [], changeLog: [] };
 let adapter = null;
 let wired = false;
 let listening = false;
@@ -97,8 +104,14 @@ function wire() {
   if (wired) return;
   wired = true;
   installDrag((drop) => {
+    if (!ui.arrange) return;
+    const item = state.items.find((entry) => entry.id === drop.itemId);
+    const trip = item && state.trips.find((entry) => entry.id === item.tripId);
+    if (!item || !trip) return;
+    const before = itemPositions(state.items, trip.id);
+    const fromDay = bucketDay(trip, item.day);
     if (!applyDrop(drop)) return;
-    commit("Moved");
+    commitMove(item, trip, fromDay, before);
   });
   document.addEventListener("click", (event) => {
     const el = event.target.closest("[data-action]");
@@ -109,9 +122,10 @@ function wire() {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     const formId = form.getAttribute("id");
-    if (formId !== "trip-form" && formId !== "item-form") return;
+    if (formId !== "trip-form" && formId !== "item-form" && formId !== "location-form") return;
     event.preventDefault();
     if (formId === "trip-form") saveTrip(form);
+    else if (formId === "location-form") saveDayLocation(form);
     else saveItem(form);
   });
   document.addEventListener("keydown", (event) => {
@@ -164,17 +178,27 @@ async function handleAction(action, el) {
       openTrip(el.dataset.tripId);
       break;
     case "back":
+      releaseArrange();
       ui.screen = "trips";
       ui.forceTop = true;
       ui.scrollToday = false;
       closeSheet();
       render();
       break;
-    case "set-view":
-      if (ui.view === el.dataset.view) return;
-      ui.view = el.dataset.view === "board" ? "board" : "overview";
+    case "set-view": {
+      const next = el.dataset.view === "board" ? "board" : "overview";
+      if (ui.view === next) return;
+      releaseArrange();
+      ui.view = next;
       ui.scrollToday = Boolean(trip && tripIncludesToday(trip));
       ui.forceTop = !ui.scrollToday;
+      render();
+      break;
+    }
+    case "toggle-arrange":
+      if (ui.screen !== "trip" || ui.view !== "board") return;
+      if (ui.arrange) releaseArrange();
+      else ui.arrange = true;
       render();
       break;
     case "toggle-day": {
@@ -200,6 +224,18 @@ async function handleAction(action, el) {
       break;
     case "move-to":
       moveItemToEnd(itemId, el.dataset.day === "ideas" ? null : el.dataset.day);
+      break;
+    case "undo-change":
+      await undoChange(el.dataset.changeId);
+      break;
+    case "edit-day-location":
+      if (trip && isDate(el.dataset.day)) openLocationForm(trip, el.dataset.day);
+      break;
+    case "clear-day-location":
+      if (trip && isDate(el.dataset.day)) {
+        setDayLocation(trip, el.dataset.day, "");
+        await commit("Location cleared");
+      }
       break;
     case "more-menu":
       openMoreMenu();
@@ -277,6 +313,7 @@ function openTrip(id) {
   ui.screen = "trip";
   ui.tripId = id;
   ui.view = "overview";
+  ui.arrange = false;
   ui.expanded = null;
   ui.scrollToday = tripIncludesToday(trip);
   ui.forceTop = !ui.scrollToday;
@@ -331,7 +368,7 @@ function headerHtml(inTrip) {
     : (typeof adapter?.signOut === "function"
       ? '<button type="button" class="text-btn" data-action="sign-out">Sign out</button>'
       : '<span class="back-spacer"></span>');
-  return `<header class="top"><div class="wrap top-inner">${back}<div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Daybook</span><span class="version">v0.1</span></div><p class="net" data-net data-online="${ui.online ? "1" : "0"}"><span class="dot" aria-hidden="true"></span><span class="net-label">${ui.online ? "Online" : "Offline"}</span></p>${more}</div></header>`;
+  return `<header class="top"><div class="wrap top-inner">${back}<div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Daybook</span><span class="version">v${APP_VERSION}</span></div><p class="net" data-net data-online="${ui.online ? "1" : "0"}"><span class="dot" aria-hidden="true"></span><span class="net-label">${ui.online ? "Online" : "Offline"}</span></p>${more}</div></header>`;
 }
 
 function tripsHtml() {
@@ -377,11 +414,13 @@ function daySection(trip, day, isToday) {
   const label = day ? formatDayHeading(day) : "Ideas";
   const meta = day ? `Day ${dayNumber(trip.startDate, day)}` : "Parking lot";
   const todayPill = isToday ? '<span class="today-pill">Today</span>' : "";
+  const location = day ? String(trip.dayLocations?.[day] || "").trim() : "";
+  const locationLine = location ? `<span class="day-location">${escapeHtml(location)}</span>` : "";
   const summaries = items.length
     ? items.map(summaryLine).join("")
     : `<span class="summary-empty">${day ? "Nothing planned" : "Nothing parked"}</span>`;
   const details = expanded ? detailBlock(trip, day, items) : `<button type="button" class="summaries" data-action="toggle-day" data-day="${key}">${summaries}</button>`;
-  return `<section class="day${isToday ? " is-today" : ""}${expanded ? " is-expanded" : ""}${day ? "" : " is-ideas"}" data-day="${key}" data-today="${isToday ? "1" : "0"}" data-expanded="${expanded ? "1" : "0"}"><div class="day-head-row"><button type="button" class="day-toggle" data-action="toggle-day" data-day="${key}" aria-expanded="${expanded}"><span class="day-label-row"><span class="day-label">${escapeHtml(label)}</span><span class="day-num">${escapeHtml(meta)}</span>${todayPill}<span class="chevron">${ICONS.chevron}</span></span></button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(label)}">+</button></div>${details}</section>`;
+  return `<section class="day${isToday ? " is-today" : ""}${expanded ? " is-expanded" : ""}${day ? "" : " is-ideas"}" data-day="${key}" data-today="${isToday ? "1" : "0"}" data-expanded="${expanded ? "1" : "0"}"><div class="day-head-row"><button type="button" class="day-toggle" data-action="toggle-day" data-day="${key}" aria-expanded="${expanded}"><span class="day-label-row"><span class="day-label">${escapeHtml(label)}</span><span class="day-num">${escapeHtml(meta)}</span>${todayPill}<span class="chevron">${ICONS.chevron}</span></span>${locationLine}</button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(label)}">+</button></div>${details}</section>`;
 }
 
 function summaryLine(item) {
@@ -414,7 +453,11 @@ function boardHtml(trip) {
   const today = todayISO();
   const columns = eachDay(trip.startDate, trip.endDate).map((day) => columnHtml(trip, day, day === today));
   columns.push(columnHtml(trip, null, false));
-  return `<div class="board-wrap"><p class="board-hint wrap">Hold a card to drag it. <button type="button" class="text-btn inline" data-action="jump-ideas">Ideas</button> is the parking lot. Move works without dragging.</p><div class="board-scroll" data-board-scroll data-board>${columns.join("")}</div></div>`;
+  const arranging = ui.arrange;
+  const banner = arranging
+    ? `<p class="arrange-banner" data-arrange-banner>Arranging - hold a card to drag</p>`
+    : `<p class="board-hint">Cards stay put while you scroll. <button type="button" class="text-btn inline" data-action="jump-ideas">Ideas</button> is the parking lot. Move works without dragging.</p>`;
+  return `<div class="board-wrap"><div class="board-bar wrap"><button type="button" class="btn arrange-btn" data-action="toggle-arrange" aria-pressed="${arranging ? "true" : "false"}">${arranging ? "Done" : "Arrange"}</button>${banner}</div><div class="board-scroll${arranging ? " is-arranging" : ""}" data-board-scroll data-board data-arrange="${arranging ? "1" : "0"}">${columns.join("")}</div></div>`;
 }
 
 function columnHtml(trip, day, isToday) {
@@ -422,10 +465,17 @@ function columnHtml(trip, day, isToday) {
   const items = itemsOnDay(trip, state.items, day);
   const title = day ? formatDayHeading(day) : "Ideas";
   const meta = day ? `Day ${dayNumber(trip.startDate, day)}` : "Parking lot";
+  const location = day ? String(trip.dayLocations?.[day] || "").trim() : "";
   const cards = items.length
     ? items.map(cardHtml).join("")
     : '<p class="column-empty">Nothing yet</p>';
-  return `<section class="column${isToday ? " is-today" : ""}${day ? "" : " is-ideas"}" data-column data-day="${key}" data-today="${isToday ? "1" : "0"}"><header class="col-head"><div><h2 class="col-date">${escapeHtml(title)}</h2><p class="col-num">${escapeHtml(meta)}${isToday ? " · Today" : ""}</p></div><div class="col-actions"><button type="button" class="text-btn" data-action="copy-day" data-day="${key}">Copy</button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(title)}">+</button></div></header><div class="column-body" data-column-body>${cards}</div></section>`;
+  const heading = day
+    ? `<button type="button" class="col-title-btn" data-action="edit-day-location" data-day="${key}"><span class="col-date">${escapeHtml(title)}</span><span class="col-num">${escapeHtml(meta)}${isToday ? " · Today" : ""}</span>${location ? `<span class="day-location">${escapeHtml(location)}</span>` : ""}</button>`
+    : `<div><h2 class="col-date">${escapeHtml(title)}</h2><p class="col-num">${escapeHtml(meta)}</p></div>`;
+  const placeBtn = day
+    ? `<button type="button" class="text-btn place-btn" data-action="edit-day-location" data-day="${key}" aria-label="Edit location for ${escapeHtml(title)}">Place</button>`
+    : "";
+  return `<section class="column${isToday ? " is-today" : ""}${day ? "" : " is-ideas"}" data-column data-day="${key}" data-today="${isToday ? "1" : "0"}"><header class="col-head">${heading}<div class="col-actions">${placeBtn}<button type="button" class="text-btn" data-action="copy-day" data-day="${key}">Copy</button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(title)}">+</button></div></header><div class="column-body" data-column-body>${cards}</div></section>`;
 }
 
 function cardHtml(item) {
@@ -473,6 +523,36 @@ function openItemForm(trip, item, presetDay) {
   openSheet(`<h2 id="sheet-title">${item ? "Edit item" : "Add item"}</h2><form id="item-form"><input type="hidden" name="recordId" value="${item ? escapeHtml(item.id) : ""}"><label class="field">Title<input id="item-title" name="title" required maxlength="140" autocomplete="off" value="${item ? escapeHtml(item.title) : ""}"></label><div class="time-row"><label class="field">Start<input id="item-time" name="time" type="time" step="60" value="${item ? escapeHtml(item.time) : ""}"></label><label class="field">End<input id="item-end" name="endTime" type="time" step="60" value="${item ? escapeHtml(item.endTime) : ""}"></label></div><fieldset class="field"><legend>Category</legend><div class="cat-pick">${categories}</div></fieldset><label class="field">Day<select id="item-day" name="day">${options}</select></label><label class="field">Place<input id="item-place" name="place" maxlength="200" autocomplete="off" value="${item ? escapeHtml(item.place) : ""}"></label><label class="field">Address<input id="item-address" name="address" maxlength="300" autocomplete="off" value="${item ? escapeHtml(item.address) : ""}"></label><label class="field">Map link<input id="item-map" name="mapLink" inputmode="url" autocomplete="off" placeholder="https://" value="${item ? escapeHtml(item.mapLink) : ""}"></label><label class="field">Booking ref<input id="item-ref" name="bookingRef" maxlength="80" autocapitalize="characters" autocomplete="off" value="${item ? escapeHtml(item.bookingRef) : ""}"></label><label class="field">Notes<textarea id="item-notes" name="notes" maxlength="2000">${item ? escapeHtml(item.notes) : ""}</textarea></label><button type="submit" class="btn btn-primary btn-block">Save item</button></form>${remove}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#item-title");
 }
 
+function openLocationForm(trip, day) {
+  const current = String(trip.dayLocations?.[day] || "");
+  const label = `${formatDayHeading(day)} · Day ${dayNumber(trip.startDate, day)}`;
+  const clear = current
+    ? `<button type="button" class="btn btn-block" data-action="clear-day-location" data-day="${escapeHtml(day)}">Clear location</button>`
+    : "";
+  openSheet(`<h2 id="sheet-title">Day location</h2><p>${escapeHtml(label)}</p><form id="location-form"><input type="hidden" name="day" value="${escapeHtml(day)}"><label class="field">Location<input id="day-location" name="location" maxlength="80" autocomplete="off" placeholder="City, hotel, neighbourhood" value="${escapeHtml(current)}"></label><button type="submit" class="btn btn-primary btn-block">Save location</button></form>${clear}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#day-location");
+}
+
+async function saveDayLocation(form) {
+  const trip = currentTrip();
+  if (!trip) return;
+  const data = new FormData(form);
+  const day = String(data.get("day") || "");
+  if (!isDate(day)) return;
+  const text = String(data.get("location") || "");
+  setDayLocation(trip, day, text);
+  await commit(text.trim() ? "Location saved" : "Location cleared");
+}
+
+function setDayLocation(trip, day, text) {
+  const clean = String(text || "").trim().replace(/\s+/g, " ").slice(0, 80);
+  if (!trip.dayLocations || typeof trip.dayLocations !== "object" || Array.isArray(trip.dayLocations)) {
+    trip.dayLocations = {};
+  }
+  if (!clean) delete trip.dayLocations[day];
+  else trip.dayLocations[day] = clean;
+  trip.updatedAt = Date.now();
+}
+
 function openItemEditor(id) {
   const item = state.items.find((entry) => entry.id === id);
   const trip = item && state.trips.find((entry) => entry.id === item.tripId);
@@ -501,7 +581,36 @@ function openMoveMenu(id) {
 function openMoreMenu() {
   const trip = currentTrip();
   if (!trip) return;
-  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2><button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2><button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+}
+
+function changesHtml() {
+  const entries = [...(state.changeLog || [])].reverse();
+  const undoable = latestUndoableChange(state.changeLog, state.items);
+  const rows = entries.map((entry) => {
+    const undo = undoable && undoable.id === entry.id
+      ? `<button type="button" class="text-btn" data-action="undo-change" data-change-id="${escapeHtml(entry.id)}">Undo</button>`
+      : "";
+    return `<li><span class="change-text">${escapeHtml(formatChange(entry))}</span>${undo}</li>`;
+  }).join("");
+  const body = rows
+    ? `<ul class="change-log">${rows}</ul>`
+    : `<p class="muted">No changes yet.</p>`;
+  return `<h3 class="change-heading">Recent changes</h3>${body}`;
+}
+
+function formatChange(entry) {
+  const time = formatClock(entry.at);
+  if (entry.action === "moved") {
+    return `${time} · Moved ${entry.title}: ${dayLabel(entry.fromDay)} -> ${dayLabel(entry.toDay)}`;
+  }
+  if (entry.action === "added") return `${time} · Added ${entry.title}`;
+  if (entry.action === "deleted") return `${time} · Deleted ${entry.title}`;
+  return `${time} · Edited ${entry.title}`;
+}
+
+function dayLabel(day) {
+  return day ? formatDayHeading(day) : "Ideas";
 }
 
 function confirmDeleteTrip(trip) {
@@ -625,6 +734,13 @@ async function saveItem(form) {
     state.items.push(item);
     placeByTime(trip, item);
     ui.expanded = item.day || "ideas";
+    recordChange({
+      action: "added",
+      title: item.title,
+      itemId: item.id,
+      fromDay: null,
+      toDay: item.day,
+    });
     await commit("Item added");
     return;
   }
@@ -645,6 +761,13 @@ async function saveItem(form) {
     placeByTime(trip, item);
   }
   ui.expanded = item.day || "ideas";
+  recordChange({
+    action: "edited",
+    title: item.title,
+    itemId: item.id,
+    fromDay: previous,
+    toDay: item.day,
+  });
   await commit("Item saved");
 }
 
@@ -695,10 +818,20 @@ async function shiftItem(id, delta) {
   const index = list.findIndex((entry) => entry.id === id);
   const next = index + delta;
   if (index < 0 || next < 0 || next >= list.length) return;
+  const before = itemPositions(state.items, trip.id);
   const [moved] = list.splice(index, 1);
   list.splice(next, 0, moved);
   list.forEach((entry, position) => {
     entry.sortIndex = position;
+  });
+  recordChange({
+    action: "moved",
+    title: item.title,
+    itemId: item.id,
+    fromDay: key,
+    toDay: key,
+    positionsBefore: before,
+    positionsAfter: itemPositions(state.items, trip.id),
   });
   const saved = await commit();
   if (saved) openMoveMenu(id);
@@ -709,10 +842,28 @@ async function moveItemToEnd(id, day) {
   const trip = item && state.trips.find((entry) => entry.id === item.tripId);
   if (!item || !trip) return;
   const to = bucketDay(trip, day);
+  const fromDay = bucketDay(trip, item.day);
+  const before = itemPositions(state.items, trip.id);
   const dest = itemsOnDay(trip, state.items, to).filter((entry) => entry.id !== id);
   if (!applyDrop({ itemId: id, day: to, index: dest.length })) return;
-  const saved = await commit("Moved");
+  const saved = await commitMove(item, trip, fromDay, before);
   if (saved) openMoveMenu(id);
+}
+
+async function commitMove(item, trip, fromDay, positionsBefore) {
+  const toDay = bucketDay(trip, item.day);
+  recordChange({
+    action: "moved",
+    title: item.title,
+    itemId: item.id,
+    fromDay,
+    toDay,
+    positionsBefore,
+    positionsAfter: itemPositions(state.items, trip.id),
+  });
+  const saved = await commit();
+  if (saved) showMoveToast(item.title, toDay);
+  return saved;
 }
 
 async function deleteItem(id) {
@@ -720,18 +871,27 @@ async function deleteItem(id) {
   if (!item) return;
   const trip = state.trips.find((entry) => entry.id === item.tripId);
   const key = trip ? bucketDay(trip, item.day) : null;
+  const title = item.title;
   state.items = state.items.filter((entry) => entry.id !== id);
   if (trip) {
     itemsOnDay(trip, state.items, key).forEach((entry, index) => {
       entry.sortIndex = index;
     });
   }
+  recordChange({
+    action: "deleted",
+    title,
+    itemId: id,
+    fromDay: key,
+    toDay: null,
+  });
   await commit("Item deleted");
 }
 
 async function deleteTrip(id) {
   state.trips = state.trips.filter((trip) => trip.id !== id);
   state.items = state.items.filter((item) => item.tripId !== id);
+  releaseArrange();
   ui.screen = "trips";
   ui.tripId = null;
   ui.forceTop = true;
@@ -855,9 +1015,9 @@ async function signIn() {
   }
 }
 
-function toast(message) {
+function toast(message, options = {}) {
   const sheet = document.querySelector(".sheet");
-  if (sheet && document.body.classList.contains("sheet-open")) {
+  if (sheet && document.body.classList.contains("sheet-open") && !options.force) {
     let note = sheet.querySelector(".form-error");
     if (!note) {
       note = document.createElement("p");
@@ -868,10 +1028,83 @@ function toast(message) {
     return;
   }
   const el = document.getElementById("toast");
-  el.textContent = message;
+  el.replaceChildren();
+  const text = document.createElement("span");
+  text.className = "toast-text";
+  text.textContent = message;
+  el.appendChild(text);
+  el.classList.toggle("has-undo", Boolean(options.undoId));
+  if (options.undoId) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "toast-undo";
+    button.dataset.action = "undo-change";
+    button.dataset.changeId = options.undoId;
+    button.textContent = "Undo";
+    el.appendChild(button);
+  }
   el.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  toastTimer = setTimeout(() => {
+    el.classList.remove("show", "has-undo");
+    el.replaceChildren();
+  }, options.duration || 2600);
+}
+
+function showMoveToast(title, day) {
+  const entry = latestUndoableChange(state.changeLog, state.items);
+  toast(`Moved ${title} to ${dayLabel(day)} · `, {
+    duration: 6000,
+    undoId: entry?.id || "",
+    force: true,
+  });
+}
+
+function recordChange(entry) {
+  if (!Array.isArray(state.changeLog)) state.changeLog = [];
+  state.changeLog.push({
+    id: uid(),
+    at: Date.now(),
+    title: entry.title,
+    fromDay: entry.fromDay ?? null,
+    toDay: entry.toDay ?? null,
+    action: entry.action,
+    itemId: entry.itemId || "",
+    positionsBefore: entry.positionsBefore || [],
+    positionsAfter: entry.positionsAfter || [],
+  });
+  if (state.changeLog.length > 50) state.changeLog = state.changeLog.slice(-50);
+}
+
+async function undoChange(id) {
+  const entry = (state.changeLog || []).find((change) => change.id === id);
+  const latest = latestUndoableChange(state.changeLog, state.items);
+  const item = entry && state.items.find((candidate) => candidate.id === entry.itemId);
+  const trip = item && state.trips.find((candidate) => candidate.id === item.tripId);
+  if (!entry || !latest || latest.id !== entry.id || !item || !trip || !undoMove(state.items, entry)) {
+    toast("That move can't be undone.", { force: true });
+    return;
+  }
+  const toDay = bucketDay(trip, item.day);
+  item.updatedAt = Date.now();
+  recordChange({
+    action: "moved",
+    title: item.title,
+    itemId: item.id,
+    fromDay: entry.toDay ?? null,
+    toDay: entry.fromDay ?? null,
+    positionsBefore: entry.positionsAfter,
+    positionsAfter: itemPositions(state.items, trip.id),
+  });
+  const saved = await commit();
+  if (saved) showMoveToast(item.title, toDay);
+}
+
+function releaseArrange() {
+  if (document.body.dataset.dragging === "1") {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  }
+  ui.arrange = false;
 }
 
 function saveSession() {
