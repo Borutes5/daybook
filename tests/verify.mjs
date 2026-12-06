@@ -8,7 +8,7 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { normalize as normalizeState } from "../js/storage.js";
-import { diffById, firstNameFromAccount, householdPaths, mergeById } from "../js/sync.js";
+import { diffById, firstNameFromAccount, householdPaths, mergeById, syncMode } from "../js/sync.js";
 import {
   buildBackup,
   eachDay,
@@ -207,6 +207,17 @@ function checkModel() {
   );
   const mergedIds = merged.map((entry) => `${entry.id}:${entry.title}`).sort().join();
   assertUnit(mergedIds === "a:New,c:Add,d:Other", `merge kept the other edit: ${mergedIds}`);
+  const heard = (fromCache, pending) => ({ seen: true, fromCache, pending });
+  const listeners = {
+    trips: heard(false, false),
+    items: heard(false, false),
+    changes: heard(false, false),
+  };
+  assertUnit(syncMode({ online: true, listeners }) === "synced", "empty server snapshots count as synced");
+  assertUnit(syncMode({ online: true, listeners: { ...listeners, changes: heard(true, false) } }) === "syncing", "cache-only listener stays syncing");
+  assertUnit(syncMode({ online: true, listeners: { ...listeners, items: heard(false, true) } }) === "syncing", "pending write stays syncing");
+  assertUnit(syncMode({ online: false, listeners }) === "offline", "offline wins");
+  assertUnit(syncMode({ online: true, listeners: { trips: { seen: false, fromCache: true, pending: false } } }) === "syncing", "unseen listener stays syncing");
 }
 
 function startServer() {
@@ -346,7 +357,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.3") throw new Error(`version label is ${version}`);
+  if (version !== "v0.3.1") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");

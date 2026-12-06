@@ -21,10 +21,11 @@ import {
   memoryLocalCache,
   onSnapshot,
   persistentLocalCache,
+  waitForPendingWrites,
   writeBatch,
 } from "../vendor/firebase/firebase-firestore.js";
 import { normalize } from "./storage.js";
-import { diffById, firstNameFromAccount, householdPaths, mergeById } from "./sync.js";
+import { diffById, firstNameFromAccount, householdPaths, mergeById, syncMode } from "./sync.js";
 
 const BATCH_LIMIT = 400;
 
@@ -103,27 +104,43 @@ export async function createFirebaseAdapter(config) {
   let syncListener = null;
   let unsubs = [];
   const buckets = { trips: null, items: null, changes: null };
-  const meta = {
-    trips: { pending: false, cache: false },
-    items: { pending: false, cache: false },
-    changes: { pending: false, cache: false },
-  };
+  const listenerNames = ["trips", "items", "changes"];
+  const meta = {};
+  let lastError = "";
   let readyResolve = null;
   let readyReject = null;
   let ready = null;
+
+  function freshListener() {
+    return { seen: false, fromCache: true, pending: false, error: "" };
+  }
+
+  function resetListeners() {
+    for (const name of listenerNames) meta[name] = freshListener();
+    lastError = "";
+  }
+
+  resetListeners();
+
+  function onlineNow() {
+    return typeof navigator === "undefined" || navigator.onLine !== false;
+  }
+
+  function syncDetail() {
+    const detail = { lastError };
+    for (const name of listenerNames) detail[name] = { ...meta[name] };
+    return detail;
+  }
 
   function emitSync() {
     if (!syncListener) return;
     const user = auth.currentUser;
     if (!user) {
-      syncListener({ mode: "signed-out", account: null });
+      syncListener({ mode: "signed-out", account: null, detail: syncDetail() });
       return;
     }
-    const pending = Object.values(meta).some((entry) => entry.pending);
-    let mode = "synced";
-    if (typeof navigator !== "undefined" && navigator.onLine === false) mode = "offline";
-    else if (pending) mode = "syncing";
-    syncListener({ mode, account: accountOf(user) });
+    const mode = syncMode({ online: onlineNow(), listeners: meta });
+    syncListener({ mode, account: accountOf(user), detail: syncDetail() });
   }
 
   function assembled() {
@@ -145,8 +162,8 @@ export async function createFirebaseAdapter(config) {
       readyResolve = null;
       readyReject = null;
     }
-    if (dataListener) dataListener(serverState);
     emitSync();
+    if (dataListener) dataListener(serverState);
   }
 
   function watch() {
@@ -155,24 +172,39 @@ export async function createFirebaseAdapter(config) {
       readyResolve = resolve;
       readyReject = reject;
     });
-    for (const name of ["trips", "items", "changes"]) {
-      const unsubscribe = onSnapshot(collection(db, paths[name]), (snap) => {
+    // Subcollections only. The households/reyes document itself is never read or written.
+    // includeMetadataChanges is required: a server ack of an unchanged snapshot
+    // (including an empty changes collection) is metadata-only, and without this
+    // flag hasPendingWrites stays true and the header stays on Syncing.
+    for (const name of listenerNames) {
+      const unsubscribe = onSnapshot(collection(db, paths[name]), { includeMetadataChanges: true }, (snap) => {
         buckets[name] = snap.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
         meta[name] = {
-          pending: snap.metadata.hasPendingWrites,
-          cache: snap.metadata.fromCache,
+          seen: true,
+          fromCache: snap.metadata.fromCache === true,
+          pending: snap.metadata.hasPendingWrites === true,
+          error: "",
         };
-        if (buckets.trips && buckets.items && buckets.changes) publish();
+        if (listenerNames.every((key) => meta[key].seen)) publish();
         else emitSync();
       }, (error) => {
         const mapped = mapError(error);
+        const code = mapped?.code || error?.code || "unknown";
+        lastError = code;
+        meta[name] = { ...meta[name], seen: true, error: code };
+        emitSync();
         if (readyReject) {
           readyReject(mapped);
           readyResolve = null;
           readyReject = null;
         }
         if (mapped?.code === "not-allowed" && syncListener) {
-          syncListener({ mode: "signed-out", account: accountOf(auth.currentUser), errorCode: "not-allowed" });
+          syncListener({
+            mode: "signed-out",
+            account: accountOf(auth.currentUser),
+            errorCode: "not-allowed",
+            detail: syncDetail(),
+          });
         }
       });
       unsubs.push(unsubscribe);
@@ -186,6 +218,7 @@ export async function createFirebaseAdapter(config) {
     buckets.trips = null;
     buckets.items = null;
     buckets.changes = null;
+    resetListeners();
     ready = null;
     readyResolve = null;
     readyReject = null;
@@ -220,6 +253,24 @@ export async function createFirebaseAdapter(config) {
         else batch.delete(op.ref);
       }
       await batch.commit();
+    }
+    if (ops.length && onlineNow()) {
+      // Server ack. The metadata listeners flip hasPendingWrites; this wait
+      // covers a queued write from this session. A timeout must not fail the
+      // save: the write is already in the local cache.
+      let timer = 0;
+      try {
+        await Promise.race([
+          waitForPendingWrites(db),
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 12000);
+          }),
+        ]);
+      } catch (error) {
+        lastError = String(error?.code || "wait-failed");
+      } finally {
+        clearTimeout(timer);
+      }
     }
     return ops.length;
   }

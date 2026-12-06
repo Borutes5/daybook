@@ -71,3 +71,16 @@ export function snapshotRecords(docs) {
     return { ...data, id: entry.id || data.id };
   });
 }
+
+/**
+ * Header status. Synced only when online and every listener's latest snapshot
+ * came from the server (`fromCache === false`) with no pending writes.
+ * An empty server snapshot counts. Offline wins over a cache-only view.
+ */
+export function syncMode({ online, listeners }) {
+  if (!online) return "offline";
+  const entries = Object.values(listeners || {});
+  if (!entries.length) return "syncing";
+  const ready = entries.every((entry) => entry && entry.seen && entry.fromCache === false && !entry.pending);
+  return ready ? "synced" : "syncing";
+}

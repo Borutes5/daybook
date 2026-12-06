@@ -164,6 +164,14 @@ button:disabled { opacity: 0.38; cursor: default; }
   font-size: 15px;
 }
 
+.sync-detail {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .dot {
   width: 9px;
   height: 9px;

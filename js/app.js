@@ -58,6 +58,7 @@ const ui = {
   expanded: null,
   online: true,
   sync: "signed-out",
+  syncDetail: null,
   account: null,
   scrollToday: false,
   forceTop: false,
@@ -182,6 +183,7 @@ function bindAdapter() {
       if (adapter?.kind !== "firebase") return;
       ui.sync = status?.mode || "signed-out";
       ui.account = status?.account || null;
+      ui.syncDetail = status?.detail || null;
       paintSync();
     });
     if (typeof stop === "function") stopSync = stop;
@@ -507,11 +509,14 @@ function syncOnlineFlag() {
 
 function paintSync() {
   const el = document.querySelector("[data-net]");
-  if (!el) return;
-  el.dataset.online = syncOnlineFlag();
-  el.dataset.sync = ui.sync;
-  const label = el.querySelector(".net-label");
-  if (label) label.textContent = syncLabel(ui.sync);
+  if (el) {
+    el.dataset.online = syncOnlineFlag();
+    el.dataset.sync = ui.sync;
+    const label = el.querySelector(".net-label");
+    if (label) label.textContent = syncLabel(ui.sync);
+  }
+  const detail = document.querySelector("[data-sync-detail]");
+  if (detail) detail.innerHTML = syncDetailHtml(false);
 }
 
 function render() {
@@ -562,7 +567,7 @@ function tripsHtml() {
     ? '<button type="button" class="btn btn-block" data-action="choose-cloud">Sign in to sync</button>'
     : "";
   const signedIn = ui.account
-    ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block" data-action="sign-out">Sign out</button>`
+    ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block" data-action="sign-out">Sign out</button>${syncDetailsBlock()}`
     : "";
   return `<main class="wrap" data-screen="trips"><p class="eyebrow">Household trips</p><h1>Trips</h1><p class="lede">${escapeHtml(HOUSEHOLD.join(", "))}</p><button type="button" class="btn btn-primary btn-block" data-action="new-trip">New trip</button><div class="trip-list">${cards}</div><div class="backup-row"><button type="button" class="btn" data-action="export">Export backup</button><button type="button" class="btn" data-action="import">Import backup</button></div>${syncButton}${signedIn}</main>`;
 }
@@ -772,7 +777,23 @@ function openMoreMenu() {
   const who = ui.account
     ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block menu-btn" data-action="sign-out">Sign out</button>`
     : "";
-  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2>${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2>${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml()}${syncDetailsBlock()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+}
+
+function syncDetailsBlock() {
+  if (adapter?.kind !== "firebase") return "";
+  return `<h3 class="change-heading">Sync details</h3><p class="sync-detail" data-sync-detail>${syncDetailHtml(false)}</p>`;
+}
+
+function syncDetailHtml() {
+  const detail = ui.syncDetail || {};
+  const lines = ["trips", "items", "changes"].map((name) => {
+    const entry = detail[name];
+    if (!entry?.seen) return `${name}: fromCache — · pending —`;
+    return `${name}: fromCache ${entry.fromCache ? "true" : "false"} · pending ${entry.pending ? "true" : "false"}`;
+  });
+  lines.push(`last error: ${escapeHtml(detail.lastError || "none")}`);
+  return lines.join("<br>");
 }
 
 function changesHtml() {
