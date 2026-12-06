@@ -390,7 +390,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.3.2") throw new Error(`version label is ${version}`);
+  if (version !== "v0.4.0") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -471,12 +471,13 @@ async function runPhone(page) {
   await page.getByRole("tab", { name: "Board" }).click();
   await page.locator("[data-board]").waitFor();
   await page.screenshot({ path: "/tmp/daybook-phone-board.png" });
-  await page.locator('[data-column][data-day="2026-12-06"]').evaluate((el) => el.scrollIntoView({ inline: "center", block: "nearest" }));
-  await page.locator('article[data-item-id="sample-lunch"] [data-action="move-menu"]').click();
-  await page.getByRole("button", { name: "Move up" }).click();
-  await page.getByRole("button", { name: "Close" }).click();
-  const lunchOrder = await page.locator('[data-column][data-day="2026-12-06"] article[data-item-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.itemId));
-  if (lunchOrder[0] !== "sample-lunch") throw new Error(`move up failed: ${lunchOrder.join(",")}`);
+  await page.getByText("Tap Arrange, then long-press a card to drag it.").waitFor();
+  if (await page.locator("[data-action='move-menu'], .move-btn").count()) {
+    throw new Error("board cards still have a Move button");
+  }
+  if (await page.getByRole("button", { name: "Move up" }).count()) {
+    throw new Error("Move up is still available");
+  }
   if (await page.locator("[data-board]").getAttribute("data-arrange") !== "0") {
     throw new Error("board is not locked by default");
   }
@@ -522,29 +523,6 @@ async function runPhone(page) {
   if (placedBefore.join("|") !== placedAfter.join("|")) {
     throw new Error("horizontal scroll moved cards");
   }
-
-  await page.locator('article[data-item-id="sample-hotel"] [data-action="move-menu"]').click();
-  await page.getByRole("button", { name: "Mon 7 Dec · Day 3" }).click();
-  await page.getByRole("status").getByText("Moved Check in at Example Hotel to Mon 7 Dec").waitFor();
-  await page.getByRole("status").getByRole("button", { name: "Undo" }).click();
-  await page.waitForFunction(() => {
-    const card = document.querySelector('article[data-item-id="sample-hotel"]');
-    return card?.closest("[data-column]")?.dataset.day === "2026-12-05";
-  });
-  if (await columnOf(page, "sample-hotel") !== "2026-12-05") {
-    throw new Error(`undo did not restore the hotel day, it is on ${await columnOf(page, "sample-hotel")}`);
-  }
-  const undoneOrder = await page.locator('[data-column][data-day="2026-12-05"] article[data-item-id]').evaluateAll((nodes) => nodes.map((node) => node.dataset.itemId));
-  if (undoneOrder[0] !== "sample-flight" || undoneOrder[1] !== "sample-hotel") {
-    throw new Error(`undo did not restore sort order: ${undoneOrder.join(",")}`);
-  }
-  await page.getByRole("button", { name: "More" }).click();
-  await page.getByRole("heading", { name: "Recent changes" }).waitFor();
-  await page.getByText(/1?\d:\d{2} (AM|PM) · Moved Check in at Example Hotel: Sat 5 Dec -> Mon 7 Dec/).waitFor();
-  if ((await page.locator(".change-log [data-action='undo-change']").count()) !== 1) {
-    throw new Error("recent changes should offer undo for the latest move only");
-  }
-  await page.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Edit location for Sat 5 Dec" }).click();
   await page.locator("#day-location").fill("Sample City Centre");
@@ -644,6 +622,22 @@ async function runPhone(page) {
   if (await columnOf(page, "sample-hotel") !== "2026-12-06") {
     throw new Error(`hotel did not move to 6 Dec, it is on ${await columnOf(page, "sample-hotel")}`);
   }
+  await page.getByRole("status").getByText("Moved Check in at Example Hotel to Sun 6 Dec").waitFor();
+  await page.getByRole("status").getByRole("button", { name: "Undo" }).click();
+  await page.waitForFunction(() => {
+    const card = document.querySelector('article[data-item-id="sample-hotel"]');
+    return card?.closest("[data-column]")?.dataset.day === "2026-12-05";
+  });
+  if (await columnOf(page, "sample-hotel") !== "2026-12-05") {
+    throw new Error(`cross-day undo did not restore the hotel, it is on ${await columnOf(page, "sample-hotel")}`);
+  }
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("heading", { name: "Recent changes" }).waitFor();
+  await page.getByText(/1?\d:\d{2} (AM|PM) · Moved Check in at Example Hotel: Sat 5 Dec -> Sun 6 Dec/).waitFor();
+  if ((await page.locator(".change-log [data-action='undo-change']").count()) !== 1) {
+    throw new Error("recent changes should offer undo for the latest move only");
+  }
+  await page.getByRole("button", { name: "Close" }).click();
 
   await page.evaluate(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

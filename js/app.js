@@ -350,18 +350,6 @@ async function handleAction(action, el) {
     case "edit-item":
       openItemEditor(itemId);
       break;
-    case "move-menu":
-      openMoveMenu(itemId);
-      break;
-    case "move-up":
-      shiftItem(itemId, -1);
-      break;
-    case "move-down":
-      shiftItem(itemId, 1);
-      break;
-    case "move-to":
-      moveItemToEnd(itemId, el.dataset.day === "ideas" ? null : el.dataset.day);
-      break;
     case "undo-change":
       await undoChange(el.dataset.changeId);
       break;
@@ -663,7 +651,7 @@ function boardHtml(trip) {
   const arranging = ui.arrange;
   const banner = arranging
     ? `<p class="arrange-banner" data-arrange-banner>Arranging - hold a card to drag</p>`
-    : `<p class="board-hint">Cards stay put while you scroll. <button type="button" class="text-btn inline" data-action="jump-ideas">Ideas</button> is the parking lot. Move works without dragging.</p>`;
+    : `<p class="board-hint">Tap Arrange, then long-press a card to drag it. <button type="button" class="text-btn inline" data-action="jump-ideas">Ideas</button> is the parking lot.</p>`;
   return `<div class="board-wrap"><div class="board-bar wrap"><button type="button" class="btn arrange-btn" data-action="toggle-arrange" aria-pressed="${arranging ? "true" : "false"}">${arranging ? "Done" : "Arrange"}</button>${banner}</div><div class="board-scroll${arranging ? " is-arranging" : ""}" data-board-scroll data-board data-arrange="${arranging ? "1" : "0"}">${columns.join("")}</div></div>`;
 }
 
@@ -689,7 +677,7 @@ function cardHtml(item) {
   const category = categoryById(item.category);
   const time = formatTimeSpan(item);
   const place = item.place ? `<span class="card-place">${escapeHtml(item.place)}</span>` : "";
-  return `<article class="card" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false"><button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button><button type="button" class="move-btn" data-action="move-menu" data-no-drag aria-label="Move to day…">Move</button></article>`;
+  return `<article class="card" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false"><button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button></article>`;
 }
 
 function openSheet(html, focusSelector) {
@@ -765,24 +753,6 @@ function openItemEditor(id) {
   const trip = item && state.trips.find((entry) => entry.id === item.tripId);
   if (!item || !trip) return;
   openItemForm(trip, item);
-}
-
-function openMoveMenu(id) {
-  const item = state.items.find((entry) => entry.id === id);
-  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
-  if (!item || !trip) {
-    closeSheet();
-    return;
-  }
-  const current = bucketDay(trip, item.day);
-  const list = itemsOnDay(trip, state.items, current);
-  const index = list.findIndex((entry) => entry.id === id);
-  const dayButtons = eachDay(trip.startDate, trip.endDate).map((day) => {
-    const here = day === current;
-    return `<button type="button" class="btn btn-block menu-btn" data-action="move-to" data-item-id="${escapeHtml(id)}" data-day="${day}" ${here ? "disabled" : ""}>${here ? "Already on " : ""}${escapeHtml(formatDayHeading(day))} · Day ${dayNumber(trip.startDate, day)}</button>`;
-  }).join("");
-  const ideasHere = current === null;
-  openSheet(`<h2 id="sheet-title">Move to day…</h2><p class="sheet-item">${escapeHtml(item.title)}</p><div class="menu-row"><button type="button" class="btn" data-action="move-up" data-item-id="${escapeHtml(id)}" ${index <= 0 ? "disabled" : ""}>Move up</button><button type="button" class="btn" data-action="move-down" data-item-id="${escapeHtml(id)}" ${index === list.length - 1 ? "disabled" : ""}>Move down</button></div>${dayButtons}<button type="button" class="btn btn-block menu-btn" data-action="move-to" data-item-id="${escapeHtml(id)}" data-day="ideas" ${ideasHere ? "disabled" : ""}>${ideasHere ? "Already in Ideas" : "Ideas / Parking lot"}</button><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
 }
 
 function openMoreMenu() {
@@ -1031,47 +1001,6 @@ function applyDrop({ itemId, day, index }) {
     });
   }
   return true;
-}
-
-async function shiftItem(id, delta) {
-  const item = state.items.find((entry) => entry.id === id);
-  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
-  if (!item || !trip) return;
-  const key = bucketDay(trip, item.day);
-  const list = itemsOnDay(trip, state.items, key);
-  const index = list.findIndex((entry) => entry.id === id);
-  const next = index + delta;
-  if (index < 0 || next < 0 || next >= list.length) return;
-  const before = itemPositions(state.items, trip.id);
-  const [moved] = list.splice(index, 1);
-  list.splice(next, 0, moved);
-  list.forEach((entry, position) => {
-    entry.sortIndex = position;
-  });
-  recordChange({
-    action: "moved",
-    title: item.title,
-    itemId: item.id,
-    fromDay: key,
-    toDay: key,
-    positionsBefore: before,
-    positionsAfter: itemPositions(state.items, trip.id),
-  });
-  const saved = await commit();
-  if (saved) openMoveMenu(id);
-}
-
-async function moveItemToEnd(id, day) {
-  const item = state.items.find((entry) => entry.id === id);
-  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
-  if (!item || !trip) return;
-  const to = bucketDay(trip, day);
-  const fromDay = bucketDay(trip, item.day);
-  const before = itemPositions(state.items, trip.id);
-  const dest = itemsOnDay(trip, state.items, to).filter((entry) => entry.id !== id);
-  if (!applyDrop({ itemId: id, day: to, index: dest.length })) return;
-  const saved = await commitMove(item, trip, fromDay, before);
-  if (saved) openMoveMenu(id);
 }
 
 async function commitMove(item, trip, fromDay, positionsBefore) {

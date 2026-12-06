@@ -16,7 +16,7 @@ Open `http://127.0.0.1:8080` on the phone, or host the folder on GitHub Pages. A
 
 On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the icon is the pine notebook, and the app opens full screen. The same files work on iPad.
 
-The header shows `v0.3.2` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.4.0` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -28,11 +28,11 @@ The trip named **Sample trip (example data)** is fake. It is there so the screen
 
 Overview is the default. A row looks like `Sat 19 Dec · Day 1` and lists each item as a time and a title. If that day has a place, it sits on the next line in grey. Tap the date to open the place, notes, booking ref, and map buttons. Tap the date again to close it. While a trip is in progress, today is highlighted and scrolled into view. A long-press on a day or an item row does not select the text. Notes inside an open day still do.
 
-Board is one column per day, plus **Ideas / Parking lot** for items with no day. The board starts locked, so scrolling sideways does not pick up a card. A tap still opens the item. **Move** still works: Move up, Move down, or Move to day….
+Board is one column per day, plus **Ideas / Parking lot** for items with no day. The board starts locked, so a long-press or a sideways swipe does not pick up a card. A tap still opens the item. The hint says `Tap Arrange, then long-press a card to drag it.`
 
-**Arrange** unlocks dragging. The button then reads **Done**, the cards pick up a highlight, and the banner says `Arranging - hold a card to drag`. Hold a card still for about half a second, then drag it, including onto another day. Holding near the left or right edge scrolls the board. If your finger moves before the hold finishes, the board scrolls and the card stays put. **Done**, leaving the board, or leaving the trip locks it again.
+**Arrange** unlocks dragging. The button then reads **Done**, the cards pick up a highlight, and the banner says `Arranging - hold a card to drag`. Hold a card still for about half a second. It lifts, and you can drop it on any day or on Ideas, including between other cards. Holding near the left or right edge scrolls the board. Holding near the top or bottom of a column scrolls that column. The page itself does not scroll while a card is lifted. If your finger moves before the hold finishes, the board scrolls and the card stays put. **Done**, leaving the board, or leaving the trip locks it again. To move an item without dragging, open it and change the day.
 
-After a drag or Move to a day, a toast stays for about six seconds: `Moved <title> to <day> · Undo`. Undo puts that card back on the same day, in the same order.
+After a drop, a toast stays for about six seconds: `Moved <title> to <day> · Undo`. Undo puts that card back on the same day, in the same order.
 
 The column heading shows that day's place, same as Overview. Tap the heading or **Place** to set or clear it. A place can be about 80 characters.
 
@@ -155,7 +155,7 @@ The home-screen icon is a separate app with its own storage. iOS often opens the
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.3.2`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.4.0`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 

@@ -105,10 +105,12 @@ export function installDrag(onDrop) {
     document.body.appendChild(ghost);
 
     card.classList.remove("is-arming");
-    card.classList.add("is-dragging");
+    card.classList.add("is-dragging", "is-lifted");
     const scroller = card.closest("[data-board-scroll]");
     scroller?.classList.add("is-dragging");
     document.body.dataset.dragging = "1";
+    document.body.classList.add("is-board-dragging");
+    document.documentElement.classList.add("is-board-dragging");
     suppressClick = true;
 
     active = {
@@ -164,6 +166,7 @@ export function installDrag(onDrop) {
   function loop() {
     if (!active) return;
     const scroller = active.scroller;
+    let moved = false;
     if (scroller) {
       const rect = scroller.getBoundingClientRect();
       const margin = 56;
@@ -175,12 +178,26 @@ export function installDrag(onDrop) {
       }
       if (delta) {
         scroller.scrollLeft += delta;
-        placeMarker();
+        moved = true;
       }
     }
-    const height = window.innerHeight;
-    if (active.lastY < 72) window.scrollBy(0, -12);
-    else if (active.lastY > height - 36) window.scrollBy(0, 12);
+    const column = columnAt(active.lastX);
+    const body = column?.querySelector("[data-column-body]");
+    if (body) {
+      const rect = body.getBoundingClientRect();
+      const margin = 56;
+      let delta = 0;
+      if (active.lastY < rect.top + margin) {
+        delta = -Math.max(4, Math.ceil((margin - (active.lastY - rect.top)) / 3));
+      } else if (active.lastY > rect.bottom - margin) {
+        delta = Math.max(4, Math.ceil((margin - (rect.bottom - active.lastY)) / 3));
+      }
+      if (delta) {
+        body.scrollTop += delta;
+        moved = true;
+      }
+    }
+    if (moved) placeMarker();
     active.raf = requestAnimationFrame(loop);
   }
 
@@ -221,8 +238,10 @@ export function installDrag(onDrop) {
     window.removeEventListener("pointerup", active.up);
     window.removeEventListener("pointercancel", active.up);
     active.ghost.remove();
-    active.card.classList.remove("is-dragging");
+    active.card.classList.remove("is-dragging", "is-lifted");
     active.scroller?.classList.remove("is-dragging");
+    document.body.classList.remove("is-board-dragging");
+    document.documentElement.classList.remove("is-board-dragging");
     document.querySelectorAll(".drop-line").forEach((node) => node.remove());
     document.querySelectorAll(".is-drop-target").forEach((node) => node.classList.remove("is-drop-target"));
     delete document.body.dataset.dragging;
