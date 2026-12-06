@@ -1,0 +1,911 @@
+/**
+ * Daybook UI. All persistence goes through the storage adapter in storage.js.
+ * To sync later, replace createAdapter() — the screens stay the same.
+ */
+
+import { installDrag } from "./drag.js";
+import { createLocalAdapter, normalize } from "./storage.js";
+import {
+  CATEGORIES,
+  MAX_RENDER_DAYS,
+  MAX_TRIP_DAYS,
+  bucketDay,
+  buildBackup,
+  categoryById,
+  dayNumber,
+  dayToText,
+  eachDay,
+  escapeHtml,
+  formatDayHeading,
+  formatRange,
+  formatTimeSpan,
+  inclusiveDays,
+  itemsOnDay,
+  mapLinks,
+  normalizeTime,
+  sanitizeUrl,
+  sortedTrips,
+  todayISO,
+  tripIncludesToday,
+  tripToText,
+  uid,
+} from "./util.js";
+
+const HOUSEHOLD = ["Denn", "Mitch", "Mika", "Maxine"];
+
+const ICONS = {
+  flight: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg>',
+  hotel: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm12-6h-8v7H3V5H1v15h2v-3h18v3h2v-9a4 4 0 0 0-4-4z"/></svg>',
+  activity: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m12 17.3 6.2 3.7-1.6-7L22 9.2l-7.2-.6L12 2 9.2 8.6 2 9.2l5.4 4.8-1.6 7z"/></svg>',
+  food: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M11 9H9V2H7v7H5V2H3v7a4 4 0 0 0 3.8 4V22h2.5v-9A4 4 0 0 0 13 9V2h-2zm5-3v8h2.5v8H21V2a5 5 0 0 0-5 4z"/></svg>',
+  transport: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18.9 6c-.2-.6-.8-1-1.4-1h-11c-.7 0-1.2.4-1.4 1L3 12v8a1 1 0 0 0 1 1h1a1 1 0 0 0 1-1v-1h12v1a1 1 0 0 0 1 1h1a1 1 0 0 0 1-1v-8zM6.5 16a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm11 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zM5 11l1.5-4.5h11L19 11z"/></svg>',
+  note: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 17.2V21h3.8L17.8 9.9l-3.8-3.8zM20.7 7a1 1 0 0 0 0-1.4l-2.3-2.3a1 1 0 0 0-1.4 0l-1.8 1.8 3.8 3.8z"/></svg>',
+  grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="1.4" fill="currentColor"/><circle cx="15" cy="7" r="1.4" fill="currentColor"/><circle cx="9" cy="12" r="1.4" fill="currentColor"/><circle cx="15" cy="12" r="1.4" fill="currentColor"/><circle cx="9" cy="17" r="1.4" fill="currentColor"/><circle cx="15" cy="17" r="1.4" fill="currentColor"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m7 10 5 5 5-5z"/></svg>',
+};
+
+const ui = {
+  screen: "trips",
+  tripId: null,
+  view: "overview",
+  expanded: null,
+  online: true,
+  scrollToday: false,
+  forceTop: false,
+};
+
+let state = { schemaVersion: 1, seeded: true, trips: [], items: [] };
+let adapter = null;
+let wired = false;
+let listening = false;
+let pendingImport = null;
+let toastTimer = 0;
+
+async function createAdapter() {
+  const config = globalThis.DAYBOOK_FIREBASE;
+  if (!config) return createLocalAdapter();
+  const remote = await import("./firebase-adapter.js");
+  return remote.createFirebaseAdapter(config);
+}
+
+async function boot() {
+  ui.online = navigator.onLine;
+  try {
+    adapter = await createAdapter();
+  } catch (error) {
+    showFatal(error);
+    return;
+  }
+  wire();
+  try {
+    state = normalize(await adapter.load());
+  } catch (error) {
+    if (error?.code === "auth-required" || error?.code === "not-allowed") {
+      showGate(error.code);
+      return;
+    }
+    showFatal(error);
+    return;
+  }
+  listen();
+  restoreSession();
+  render();
+  registerSW();
+}
+
+function wire() {
+  if (wired) return;
+  wired = true;
+  installDrag((drop) => {
+    if (!applyDrop(drop)) return;
+    commit("Moved");
+  });
+  document.addEventListener("click", (event) => {
+    const el = event.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    handleAction(el.dataset.action, el);
+  });
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const formId = form.getAttribute("id");
+    if (formId !== "trip-form" && formId !== "item-form") return;
+    event.preventDefault();
+    if (formId === "trip-form") saveTrip(form);
+    else saveItem(form);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.defaultPrevented) closeSheet();
+  });
+  document.getElementById("import-file").addEventListener("change", onImportFile);
+  window.addEventListener("online", setOnlineState);
+  window.addEventListener("offline", setOnlineState);
+}
+
+function listen() {
+  if (listening) return;
+  listening = true;
+  adapter.subscribe((next) => {
+    state = normalize(next);
+    render();
+  });
+}
+
+function registerSW() {
+  if (!("serviceWorker" in navigator)) return;
+  navigator.serviceWorker.register("./sw.js").catch(() => {
+    /* The page still works online when the offline shell cannot install. */
+  });
+}
+
+function showFatal(error) {
+  document.getElementById("app").innerHTML = `${headerHtml()}<main class="wrap"><p class="fatal">Daybook could not open the trips saved on this device.</p><p class="muted">${escapeHtml(error?.message || "")}</p></main>`;
+}
+
+function showGate(code) {
+  const message = code === "not-allowed"
+    ? "This Daybook is only for the four household Google accounts."
+    : "Sign in with a household Google account to open the shared trips.";
+  document.getElementById("app").innerHTML = `${headerHtml()}<main class="wrap gate" data-screen="gate"><h1>Shared trips</h1><p>${message}</p><button type="button" class="btn btn-primary btn-block" data-action="sign-in">Sign in with Google</button></main>`;
+}
+
+function itemIdFrom(el) {
+  return el.dataset.itemId || el.closest("article[data-item-id]")?.dataset.itemId || "";
+}
+
+async function handleAction(action, el) {
+  const trip = currentTrip();
+  const itemId = itemIdFrom(el);
+  switch (action) {
+    case "new-trip":
+      openTripForm(null);
+      break;
+    case "open-trip":
+      openTrip(el.dataset.tripId);
+      break;
+    case "back":
+      ui.screen = "trips";
+      ui.forceTop = true;
+      ui.scrollToday = false;
+      closeSheet();
+      render();
+      break;
+    case "set-view":
+      if (ui.view === el.dataset.view) return;
+      ui.view = el.dataset.view === "board" ? "board" : "overview";
+      ui.scrollToday = Boolean(trip && tripIncludesToday(trip));
+      ui.forceTop = !ui.scrollToday;
+      render();
+      break;
+    case "toggle-day": {
+      const key = el.dataset.day;
+      ui.expanded = ui.expanded === key ? null : key;
+      render();
+      break;
+    }
+    case "add-item":
+      if (trip) openItemForm(trip, null, el.dataset.day === "ideas" ? null : el.dataset.day);
+      break;
+    case "edit-item":
+      openItemEditor(itemId);
+      break;
+    case "move-menu":
+      openMoveMenu(itemId);
+      break;
+    case "move-up":
+      shiftItem(itemId, -1);
+      break;
+    case "move-down":
+      shiftItem(itemId, 1);
+      break;
+    case "move-to":
+      moveItemToEnd(itemId, el.dataset.day === "ideas" ? null : el.dataset.day);
+      break;
+    case "more-menu":
+      openMoreMenu();
+      break;
+    case "edit-trip":
+      if (trip) openTripForm(trip);
+      break;
+    case "ask-delete-trip":
+      if (trip) confirmDeleteTrip(trip);
+      break;
+    case "confirm-delete-trip":
+      await deleteTrip(el.dataset.tripId);
+      break;
+    case "ask-delete-item":
+      confirmDeleteItem(el.dataset.itemId);
+      break;
+    case "confirm-delete-item":
+      await deleteItem(el.dataset.itemId);
+      break;
+    case "copy-day":
+      if (trip) {
+        const text = dayToText(trip, state.items, el.dataset.day === "ideas" ? null : el.dataset.day);
+        closeSheet();
+        await copyText(text);
+      }
+      break;
+    case "copy-trip":
+      if (trip) {
+        const text = tripToText(trip, state.items);
+        closeSheet();
+        await copyText(text);
+      }
+      break;
+    case "export":
+      exportBackup();
+      break;
+    case "import":
+      document.getElementById("import-file").click();
+      break;
+    case "confirm-import":
+      await applyImport();
+      break;
+    case "close-sheet":
+      pendingImport = null;
+      closeSheet();
+      break;
+    case "jump-ideas":
+      document.querySelector('[data-column][data-day="ideas"]')?.scrollIntoView({
+        inline: "start",
+        block: "nearest",
+        behavior: "auto",
+      });
+      break;
+    case "sign-in":
+      await signIn();
+      break;
+    case "sign-out":
+      if (typeof adapter.signOut === "function") {
+        await adapter.signOut();
+        showGate("auth-required");
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+function currentTrip() {
+  return state.trips.find((trip) => trip.id === ui.tripId) || null;
+}
+
+function openTrip(id) {
+  const trip = state.trips.find((entry) => entry.id === id);
+  if (!trip) return;
+  ui.screen = "trip";
+  ui.tripId = id;
+  ui.view = "overview";
+  ui.expanded = null;
+  ui.scrollToday = tripIncludesToday(trip);
+  ui.forceTop = !ui.scrollToday;
+  closeSheet();
+  render();
+}
+
+function setOnlineState() {
+  ui.online = navigator.onLine;
+  const el = document.querySelector("[data-net]");
+  if (!el) return;
+  el.dataset.online = ui.online ? "1" : "0";
+  const label = el.querySelector(".net-label");
+  if (label) label.textContent = ui.online ? "Online" : "Offline";
+}
+
+function render() {
+  const y = window.scrollY;
+  const board = document.querySelector("[data-board-scroll]");
+  const boardLeft = board ? board.scrollLeft : 0;
+  document.getElementById("app").innerHTML = view();
+  saveSession();
+  if (ui.scrollToday) {
+    ui.scrollToday = false;
+    ui.forceTop = false;
+    document.querySelector('[data-today="1"]')?.scrollIntoView({
+      block: "center",
+      inline: "center",
+      behavior: "auto",
+    });
+  } else if (ui.forceTop) {
+    ui.forceTop = false;
+    window.scrollTo(0, 0);
+  } else {
+    window.scrollTo(0, y);
+    const nextBoard = document.querySelector("[data-board-scroll]");
+    if (nextBoard) nextBoard.scrollLeft = boardLeft;
+  }
+}
+
+function view() {
+  if (ui.screen === "trip" && currentTrip()) return `${headerHtml(true)}${tripHtml(currentTrip())}`;
+  return `${headerHtml(false)}${tripsHtml()}`;
+}
+
+function headerHtml(inTrip) {
+  const back = inTrip
+    ? '<button type="button" class="back-btn" data-action="back">Trips</button>'
+    : '<span class="back-spacer"></span>';
+  const more = inTrip
+    ? '<button type="button" class="text-btn" data-action="more-menu">More</button>'
+    : (typeof adapter?.signOut === "function"
+      ? '<button type="button" class="text-btn" data-action="sign-out">Sign out</button>'
+      : '<span class="back-spacer"></span>');
+  return `<header class="top"><div class="wrap top-inner">${back}<div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Daybook</span><span class="version">v0.1</span></div><p class="net" data-net data-online="${ui.online ? "1" : "0"}"><span class="dot" aria-hidden="true"></span><span class="net-label">${ui.online ? "Online" : "Offline"}</span></p>${more}</div></header>`;
+}
+
+function tripsHtml() {
+  const trips = sortedTrips(state.trips);
+  const cards = trips.length
+    ? trips.map(tripCard).join("")
+    : '<p class="empty">No trips yet. Add one when you are ready.</p>';
+  return `<main class="wrap" data-screen="trips"><p class="eyebrow">Household trips</p><h1>Trips</h1><p class="lede">${escapeHtml(HOUSEHOLD.join(", "))}</p><button type="button" class="btn btn-primary btn-block" data-action="new-trip">New trip</button><div class="trip-list">${cards}</div><div class="backup-row"><button type="button" class="btn" data-action="export">Export backup</button><button type="button" class="btn" data-action="import">Import backup</button></div></main>`;
+}
+
+function tripCard(trip) {
+  const count = state.items.filter((item) => item.tripId === trip.id).length;
+  const days = inclusiveDays(trip.startDate, trip.endDate);
+  const badge = trip.sample ? '<span class="badge">Example</span>' : "";
+  return `<button type="button" class="trip-card" data-action="open-trip" data-trip-id="${escapeHtml(trip.id)}"><span class="trip-card-top"><span class="trip-card-name">${escapeHtml(trip.name)}</span>${badge}</span><span class="trip-card-dates">${escapeHtml(formatRange(trip.startDate, trip.endDate))}</span><span class="trip-card-meta">${days} ${days === 1 ? "day" : "days"} · ${count} ${count === 1 ? "item" : "items"}</span></button>`;
+}
+
+function tripHtml(trip) {
+  const tooLong = inclusiveDays(trip.startDate, trip.endDate) > MAX_RENDER_DAYS;
+  const banner = trip.sample
+    ? '<p class="sample-banner">Example data. You can delete this trip.</p>'
+    : "";
+  const switcher = `<div class="segmented" role="tablist" aria-label="Trip view"><button type="button" role="tab" aria-selected="${ui.view === "overview"}" data-action="set-view" data-view="overview">Overview</button><button type="button" role="tab" aria-selected="${ui.view === "board"}" data-action="set-view" data-view="board">Board</button></div>`;
+  const head = `<div class="wrap trip-head"><h1 class="trip-title">${escapeHtml(trip.name)}</h1><p class="trip-dates">${escapeHtml(formatRange(trip.startDate, trip.endDate))}</p>${banner}${switcher}</div>`;
+  if (tooLong) {
+    return `<main data-screen="trip" data-view="${ui.view}" data-trip-id="${escapeHtml(trip.id)}">${head}<p class="wrap empty">This trip is longer than ${MAX_RENDER_DAYS} days, so the days are not drawn. Shorten it from More.</p></main>`;
+  }
+  const body = ui.view === "board" ? boardHtml(trip) : `<div class="wrap overview">${overviewHtml(trip)}</div>`;
+  return `<main data-screen="trip" data-view="${ui.view}" data-trip-id="${escapeHtml(trip.id)}">${head}${body}</main>`;
+}
+
+function overviewHtml(trip) {
+  const today = todayISO();
+  const days = eachDay(trip.startDate, trip.endDate).map((day) => daySection(trip, day, day === today));
+  days.push(daySection(trip, null, false));
+  return days.join("");
+}
+
+function daySection(trip, day, isToday) {
+  const key = day || "ideas";
+  const expanded = ui.expanded === key;
+  const items = itemsOnDay(trip, state.items, day);
+  const label = day ? formatDayHeading(day) : "Ideas";
+  const meta = day ? `Day ${dayNumber(trip.startDate, day)}` : "Parking lot";
+  const todayPill = isToday ? '<span class="today-pill">Today</span>' : "";
+  const summaries = items.length
+    ? items.map(summaryLine).join("")
+    : `<span class="summary-empty">${day ? "Nothing planned" : "Nothing parked"}</span>`;
+  const details = expanded ? detailBlock(trip, day, items) : `<button type="button" class="summaries" data-action="toggle-day" data-day="${key}">${summaries}</button>`;
+  return `<section class="day${isToday ? " is-today" : ""}${expanded ? " is-expanded" : ""}${day ? "" : " is-ideas"}" data-day="${key}" data-today="${isToday ? "1" : "0"}" data-expanded="${expanded ? "1" : "0"}"><div class="day-head-row"><button type="button" class="day-toggle" data-action="toggle-day" data-day="${key}" aria-expanded="${expanded}"><span class="day-label-row"><span class="day-label">${escapeHtml(label)}</span><span class="day-num">${escapeHtml(meta)}</span>${todayPill}<span class="chevron">${ICONS.chevron}</span></span></button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(label)}">+</button></div>${details}</section>`;
+}
+
+function summaryLine(item) {
+  const time = formatTimeSpan(item);
+  const clock = time ? `<span class="summary-time">${escapeHtml(time)}</span>` : "";
+  return `<span class="summary-line">${clock}<span class="summary-title">${escapeHtml(item.title)}</span></span>`;
+}
+
+function detailBlock(trip, day, items) {
+  const key = day || "ideas";
+  const rows = items.length
+    ? items.map(detailCard).join("")
+    : `<p class="empty-inline">${day ? "Nothing planned for this day." : "Nothing in the parking lot."}</p>`;
+  return `<div class="day-body"><div class="day-tools"><button type="button" class="text-btn" data-action="copy-day" data-day="${key}">Copy day as text</button></div>${rows}</div>`;
+}
+
+function detailCard(item) {
+  const category = categoryById(item.category);
+  const time = formatTimeSpan(item);
+  const bits = [];
+  if (item.place) bits.push(`<p class="detail-place">${escapeHtml(item.place)}</p>`);
+  if (item.address) bits.push(`<p class="detail-address">${escapeHtml(item.address)}</p>`);
+  if (item.bookingRef) bits.push(`<p class="ref">${escapeHtml(item.bookingRef)}</p>`);
+  if (item.notes) bits.push(`<p class="notes">${escapeHtml(item.notes).replace(/\n/g, "<br>")}</p>`);
+  const links = mapLinks(item).map((link) => `<a class="btn" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join("");
+  return `<article class="detail" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}"><div class="detail-top"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span class="detail-kicker">${time ? `${escapeHtml(time)} · ` : ""}${escapeHtml(category.label)}</span><button type="button" class="text-btn" data-action="edit-item" data-item-id="${escapeHtml(item.id)}">Edit</button></div><h3>${escapeHtml(item.title)}</h3>${bits.join("")}${links ? `<div class="map-row">${links}</div>` : ""}</article>`;
+}
+
+function boardHtml(trip) {
+  const today = todayISO();
+  const columns = eachDay(trip.startDate, trip.endDate).map((day) => columnHtml(trip, day, day === today));
+  columns.push(columnHtml(trip, null, false));
+  return `<div class="board-wrap"><p class="board-hint wrap">Hold a card to drag it. <button type="button" class="text-btn inline" data-action="jump-ideas">Ideas</button> is the parking lot. Move works without dragging.</p><div class="board-scroll" data-board-scroll data-board>${columns.join("")}</div></div>`;
+}
+
+function columnHtml(trip, day, isToday) {
+  const key = day || "ideas";
+  const items = itemsOnDay(trip, state.items, day);
+  const title = day ? formatDayHeading(day) : "Ideas";
+  const meta = day ? `Day ${dayNumber(trip.startDate, day)}` : "Parking lot";
+  const cards = items.length
+    ? items.map(cardHtml).join("")
+    : '<p class="column-empty">Nothing yet</p>';
+  return `<section class="column${isToday ? " is-today" : ""}${day ? "" : " is-ideas"}" data-column data-day="${key}" data-today="${isToday ? "1" : "0"}"><header class="col-head"><div><h2 class="col-date">${escapeHtml(title)}</h2><p class="col-num">${escapeHtml(meta)}${isToday ? " · Today" : ""}</p></div><div class="col-actions"><button type="button" class="text-btn" data-action="copy-day" data-day="${key}">Copy</button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(title)}">+</button></div></header><div class="column-body" data-column-body>${cards}</div></section>`;
+}
+
+function cardHtml(item) {
+  const category = categoryById(item.category);
+  const time = formatTimeSpan(item);
+  const place = item.place ? `<span class="card-place">${escapeHtml(item.place)}</span>` : "";
+  return `<article class="card" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false"><button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button><button type="button" class="move-btn" data-action="move-menu" data-no-drag aria-label="Move to day…">Move</button></article>`;
+}
+
+function openSheet(html, focusSelector) {
+  document.body.classList.add("sheet-open");
+  const root = document.getElementById("sheet-root");
+  root.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="sheet-handle" aria-hidden="true"></div>${html}</div>`;
+  const focus = root.querySelector(focusSelector || "input, textarea, select, button");
+  focus?.focus();
+}
+
+function closeSheet() {
+  pendingImport = null;
+  document.body.classList.remove("sheet-open");
+  document.getElementById("sheet-root").innerHTML = "";
+}
+
+function openTripForm(trip) {
+  const start = trip?.startDate || todayISO();
+  const end = trip?.endDate || start;
+  openSheet(`<h2 id="sheet-title">${trip ? "Edit trip" : "New trip"}</h2><form id="trip-form"><input type="hidden" name="recordId" value="${trip ? escapeHtml(trip.id) : ""}"><label class="field">Name<input id="trip-name" name="name" required maxlength="140" autocomplete="off" value="${trip ? escapeHtml(trip.name) : ""}"></label><div class="time-row"><label class="field">Starts<input id="trip-start" name="startDate" type="date" required value="${escapeHtml(start)}"></label><label class="field">Ends<input id="trip-end" name="endDate" type="date" required value="${escapeHtml(end)}"></label></div><button type="submit" class="btn btn-primary btn-block">Save trip</button></form><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#trip-name");
+}
+
+function openItemForm(trip, item, presetDay) {
+  const selected = item ? (bucketDay(trip, item.day) || "") : (presetDay || "");
+  const options = [`<option value=""${selected ? "" : " selected"}>Ideas / Parking lot</option>`]
+    .concat(eachDay(trip.startDate, trip.endDate).map((day) => {
+      const picked = day === selected ? " selected" : "";
+      return `<option value="${day}"${picked}>${escapeHtml(formatDayHeading(day))} · Day ${dayNumber(trip.startDate, day)}</option>`;
+    }))
+    .join("");
+  const categories = CATEGORIES.map((category) => {
+    const checked = (item?.category || "activity") === category.id ? " checked" : "";
+    return `<label class="cat-option" data-cat="${category.id}"><input type="radio" name="category" value="${category.id}"${checked}><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span>${category.label}</span></label>`;
+  }).join("");
+  const remove = item
+    ? `<button type="button" class="btn btn-danger btn-block" data-action="ask-delete-item" data-item-id="${escapeHtml(item.id)}">Delete item</button>`
+    : "";
+  openSheet(`<h2 id="sheet-title">${item ? "Edit item" : "Add item"}</h2><form id="item-form"><input type="hidden" name="recordId" value="${item ? escapeHtml(item.id) : ""}"><label class="field">Title<input id="item-title" name="title" required maxlength="140" autocomplete="off" value="${item ? escapeHtml(item.title) : ""}"></label><div class="time-row"><label class="field">Start<input id="item-time" name="time" type="time" step="60" value="${item ? escapeHtml(item.time) : ""}"></label><label class="field">End<input id="item-end" name="endTime" type="time" step="60" value="${item ? escapeHtml(item.endTime) : ""}"></label></div><fieldset class="field"><legend>Category</legend><div class="cat-pick">${categories}</div></fieldset><label class="field">Day<select id="item-day" name="day">${options}</select></label><label class="field">Place<input id="item-place" name="place" maxlength="200" autocomplete="off" value="${item ? escapeHtml(item.place) : ""}"></label><label class="field">Address<input id="item-address" name="address" maxlength="300" autocomplete="off" value="${item ? escapeHtml(item.address) : ""}"></label><label class="field">Map link<input id="item-map" name="mapLink" inputmode="url" autocomplete="off" placeholder="https://" value="${item ? escapeHtml(item.mapLink) : ""}"></label><label class="field">Booking ref<input id="item-ref" name="bookingRef" maxlength="80" autocapitalize="characters" autocomplete="off" value="${item ? escapeHtml(item.bookingRef) : ""}"></label><label class="field">Notes<textarea id="item-notes" name="notes" maxlength="2000">${item ? escapeHtml(item.notes) : ""}</textarea></label><button type="submit" class="btn btn-primary btn-block">Save item</button></form>${remove}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#item-title");
+}
+
+function openItemEditor(id) {
+  const item = state.items.find((entry) => entry.id === id);
+  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
+  if (!item || !trip) return;
+  openItemForm(trip, item);
+}
+
+function openMoveMenu(id) {
+  const item = state.items.find((entry) => entry.id === id);
+  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
+  if (!item || !trip) {
+    closeSheet();
+    return;
+  }
+  const current = bucketDay(trip, item.day);
+  const list = itemsOnDay(trip, state.items, current);
+  const index = list.findIndex((entry) => entry.id === id);
+  const dayButtons = eachDay(trip.startDate, trip.endDate).map((day) => {
+    const here = day === current;
+    return `<button type="button" class="btn btn-block menu-btn" data-action="move-to" data-item-id="${escapeHtml(id)}" data-day="${day}" ${here ? "disabled" : ""}>${here ? "Already on " : ""}${escapeHtml(formatDayHeading(day))} · Day ${dayNumber(trip.startDate, day)}</button>`;
+  }).join("");
+  const ideasHere = current === null;
+  openSheet(`<h2 id="sheet-title">Move to day…</h2><p class="sheet-item">${escapeHtml(item.title)}</p><div class="menu-row"><button type="button" class="btn" data-action="move-up" data-item-id="${escapeHtml(id)}" ${index <= 0 ? "disabled" : ""}>Move up</button><button type="button" class="btn" data-action="move-down" data-item-id="${escapeHtml(id)}" ${index === list.length - 1 ? "disabled" : ""}>Move down</button></div>${dayButtons}<button type="button" class="btn btn-block menu-btn" data-action="move-to" data-item-id="${escapeHtml(id)}" data-day="ideas" ${ideasHere ? "disabled" : ""}>${ideasHere ? "Already in Ideas" : "Ideas / Parking lot"}</button><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+}
+
+function openMoreMenu() {
+  const trip = currentTrip();
+  if (!trip) return;
+  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2><button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+}
+
+function confirmDeleteTrip(trip) {
+  openSheet(`<h2 id="sheet-title">Delete this trip?</h2><p>${escapeHtml(trip.name)} and every item on it will be removed from this device.</p><button type="button" class="btn btn-danger btn-block" data-action="confirm-delete-trip" data-trip-id="${escapeHtml(trip.id)}">Delete trip</button><button type="button" class="btn btn-primary btn-block" data-action="close-sheet">Keep trip</button>`, "[data-action='close-sheet']");
+}
+
+function confirmDeleteItem(id) {
+  const item = state.items.find((entry) => entry.id === id);
+  if (!item) return;
+  openSheet(`<h2 id="sheet-title">Delete this item?</h2><p>${escapeHtml(item.title)}</p><button type="button" class="btn btn-danger btn-block" data-action="confirm-delete-item" data-item-id="${escapeHtml(id)}">Delete item</button><button type="button" class="btn btn-primary btn-block" data-action="close-sheet">Keep item</button>`, "[data-action='close-sheet']");
+}
+
+async function saveTrip(form) {
+  const data = new FormData(form);
+  const name = String(data.get("name") || "").trim();
+  const startDate = String(data.get("startDate") || "");
+  const endDate = String(data.get("endDate") || "");
+  if (!name) {
+    toast("Add a trip name.");
+    return;
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    toast("Add a start and end date.");
+    return;
+  }
+  if (endDate < startDate) {
+    toast("The end date is before the start date.");
+    return;
+  }
+  const span = inclusiveDays(startDate, endDate);
+  if (!span) {
+    toast("Those dates are not valid.");
+    return;
+  }
+  if (span > MAX_TRIP_DAYS) {
+    toast(`Trips can be up to ${MAX_TRIP_DAYS} days. Split a longer journey.`);
+    return;
+  }
+  const id = String(data.get("recordId") || "");
+  let trip = state.trips.find((entry) => entry.id === id);
+  if (!trip) {
+    trip = {
+      id: uid(),
+      name,
+      startDate,
+      endDate,
+      sample: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    state.trips.push(trip);
+  } else {
+    trip.name = name;
+    trip.startDate = startDate;
+    trip.endDate = endDate;
+    trip.updatedAt = Date.now();
+  }
+  const moved = parkItemsOutsideTrip(trip);
+  const saved = await commit(
+    moved ? `${moved} ${moved === 1 ? "item" : "items"} moved to Ideas` : "Trip saved",
+  );
+  if (saved && ui.screen === "trips") openTrip(trip.id);
+}
+
+function parkItemsOutsideTrip(trip) {
+  let moved = 0;
+  for (const item of state.items) {
+    if (item.tripId !== trip.id || !item.day) continue;
+    if (item.day < trip.startDate || item.day > trip.endDate) {
+      item.day = null;
+      item.updatedAt = Date.now();
+      moved += 1;
+    }
+  }
+  if (moved) {
+    itemsOnDay(trip, state.items, null).forEach((item, index) => {
+      item.sortIndex = index;
+    });
+  }
+  return moved;
+}
+
+async function saveItem(form) {
+  const trip = currentTrip();
+  if (!trip) return;
+  const data = new FormData(form);
+  const title = String(data.get("title") || "").trim();
+  if (!title) {
+    toast("Add a title.");
+    return;
+  }
+  const mapRaw = String(data.get("mapLink") || "").trim();
+  const mapLink = sanitizeUrl(mapRaw);
+  if (mapRaw && !mapLink) {
+    toast("Map link needs to be a web address.");
+    return;
+  }
+  const fields = {
+    title,
+    time: normalizeTime(data.get("time")),
+    endTime: normalizeTime(data.get("endTime")),
+    category: CATEGORIES.some((category) => category.id === data.get("category")) ? String(data.get("category")) : "note",
+    place: String(data.get("place") || "").trim(),
+    address: String(data.get("address") || "").trim(),
+    mapLink,
+    bookingRef: String(data.get("bookingRef") || "").trim(),
+    notes: String(data.get("notes") || "").trim(),
+    day: String(data.get("day") || "") || null,
+  };
+  const id = String(data.get("recordId") || "");
+  if (!id) {
+    const item = {
+      id: uid(),
+      tripId: trip.id,
+      ...fields,
+      day: bucketDay(trip, fields.day),
+      sortIndex: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    state.items.push(item);
+    placeByTime(trip, item);
+    ui.expanded = item.day || "ideas";
+    await commit("Item added");
+    return;
+  }
+  const item = state.items.find((entry) => entry.id === id);
+  if (!item) return;
+  const previous = bucketDay(trip, item.day);
+  const previousTime = item.time;
+  Object.assign(item, fields, { updatedAt: Date.now() });
+  item.day = bucketDay(trip, fields.day);
+  if (previous !== item.day || previousTime !== item.time) {
+    if (previous !== item.day) {
+      itemsOnDay(trip, state.items, previous)
+        .filter((entry) => entry.id !== item.id)
+        .forEach((entry, index) => {
+          entry.sortIndex = index;
+        });
+    }
+    placeByTime(trip, item);
+  }
+  ui.expanded = item.day || "ideas";
+  await commit("Item saved");
+}
+
+function placeByTime(trip, item) {
+  const list = itemsOnDay(trip, state.items, item.day).filter((entry) => entry.id !== item.id);
+  let index = list.length;
+  if (item.time) {
+    const at = list.findIndex((other) => !other.time || other.time > item.time);
+    if (at !== -1) index = at;
+  }
+  list.splice(index, 0, item);
+  list.forEach((entry, position) => {
+    entry.sortIndex = position;
+  });
+}
+
+function applyDrop({ itemId, day, index }) {
+  const item = state.items.find((entry) => entry.id === itemId);
+  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
+  if (!item || !trip) return false;
+  const from = bucketDay(trip, item.day);
+  const to = bucketDay(trip, day);
+  const source = itemsOnDay(trip, state.items, from).filter((entry) => entry.id !== item.id);
+  const dest = from === to ? source : itemsOnDay(trip, state.items, to).filter((entry) => entry.id !== item.id);
+  const at = Math.max(0, Math.min(Number(index) || 0, dest.length));
+  const currentIndex = itemsOnDay(trip, state.items, from).findIndex((entry) => entry.id === item.id);
+  if (from === to && currentIndex === at) return false;
+  item.day = to;
+  item.updatedAt = Date.now();
+  dest.splice(at, 0, item);
+  source.forEach((entry, position) => {
+    entry.sortIndex = position;
+  });
+  if (dest !== source) {
+    dest.forEach((entry, position) => {
+      entry.sortIndex = position;
+    });
+  }
+  return true;
+}
+
+async function shiftItem(id, delta) {
+  const item = state.items.find((entry) => entry.id === id);
+  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
+  if (!item || !trip) return;
+  const key = bucketDay(trip, item.day);
+  const list = itemsOnDay(trip, state.items, key);
+  const index = list.findIndex((entry) => entry.id === id);
+  const next = index + delta;
+  if (index < 0 || next < 0 || next >= list.length) return;
+  const [moved] = list.splice(index, 1);
+  list.splice(next, 0, moved);
+  list.forEach((entry, position) => {
+    entry.sortIndex = position;
+  });
+  const saved = await commit();
+  if (saved) openMoveMenu(id);
+}
+
+async function moveItemToEnd(id, day) {
+  const item = state.items.find((entry) => entry.id === id);
+  const trip = item && state.trips.find((entry) => entry.id === item.tripId);
+  if (!item || !trip) return;
+  const to = bucketDay(trip, day);
+  const dest = itemsOnDay(trip, state.items, to).filter((entry) => entry.id !== id);
+  if (!applyDrop({ itemId: id, day: to, index: dest.length })) return;
+  const saved = await commit("Moved");
+  if (saved) openMoveMenu(id);
+}
+
+async function deleteItem(id) {
+  const item = state.items.find((entry) => entry.id === id);
+  if (!item) return;
+  const trip = state.trips.find((entry) => entry.id === item.tripId);
+  const key = trip ? bucketDay(trip, item.day) : null;
+  state.items = state.items.filter((entry) => entry.id !== id);
+  if (trip) {
+    itemsOnDay(trip, state.items, key).forEach((entry, index) => {
+      entry.sortIndex = index;
+    });
+  }
+  await commit("Item deleted");
+}
+
+async function deleteTrip(id) {
+  state.trips = state.trips.filter((trip) => trip.id !== id);
+  state.items = state.items.filter((item) => item.tripId !== id);
+  ui.screen = "trips";
+  ui.tripId = null;
+  ui.forceTop = true;
+  await commit("Trip deleted");
+}
+
+function exportBackup() {
+  const payload = buildBackup(state);
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `daybook-backup-${todayISO()}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  toast("Backup downloaded");
+}
+
+async function onImportFile(event) {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  let text = "";
+  try {
+    text = await file.text();
+  } catch {
+    toast("Could not read that file.");
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    toast("That file is not valid JSON.");
+    return;
+  }
+  if (!parsed || !Array.isArray(parsed.trips) || !Array.isArray(parsed.items)) {
+    toast("That file is not a Daybook backup.");
+    return;
+  }
+  pendingImport = parsed;
+  const count = parsed.trips.length;
+  openSheet(`<h2 id="sheet-title">Replace trips on this device?</h2><p>This backup has ${count} ${count === 1 ? "trip" : "trips"}. Importing replaces everything currently saved here.</p><button type="button" class="btn btn-primary btn-block" data-action="confirm-import">Import backup</button><button type="button" class="btn btn-block" data-action="close-sheet">Cancel</button>`, "[data-action='confirm-import']");
+}
+
+async function applyImport() {
+  if (!pendingImport) return;
+  const next = normalize({ ...pendingImport, schemaVersion: 1, seeded: true });
+  if (!next.trips.length && pendingImport.trips.length) {
+    toast("Nothing in that backup could be read.");
+    return;
+  }
+  state = next;
+  pendingImport = null;
+  ui.screen = "trips";
+  ui.tripId = null;
+  ui.forceTop = true;
+  await commit("Backup imported");
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast("Copied");
+      return;
+    }
+  } catch {
+    /* Some browsers reject clipboard without a fallback. */
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.left = "-9999px";
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  toast(ok ? "Copied" : "Could not copy");
+}
+
+async function commit(message) {
+  try {
+    state = normalize(state);
+    await adapter.save(state);
+  } catch {
+    toast("Could not save on this device.");
+    return false;
+  }
+  closeSheet();
+  render();
+  if (message) toast(message);
+  return true;
+}
+
+async function signIn() {
+  if (typeof adapter.signIn !== "function") {
+    toast("Sign-in is not set up on this copy.");
+    return;
+  }
+  try {
+    await adapter.signIn();
+    state = normalize(await adapter.load());
+    listen();
+    restoreSession();
+    render();
+  } catch (error) {
+    if (error?.code === "not-allowed") {
+      showGate("not-allowed");
+      return;
+    }
+    toast(error?.message || "Could not sign in.");
+  }
+}
+
+function toast(message) {
+  const sheet = document.querySelector(".sheet");
+  if (sheet && document.body.classList.contains("sheet-open")) {
+    let note = sheet.querySelector(".form-error");
+    if (!note) {
+      note = document.createElement("p");
+      note.className = "form-error";
+      sheet.querySelector("h2")?.insertAdjacentElement("afterend", note);
+    }
+    note.textContent = message;
+    return;
+  }
+  const el = document.getElementById("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function saveSession() {
+  try {
+    sessionStorage.setItem("daybook-ui", JSON.stringify({
+      screen: ui.screen,
+      tripId: ui.tripId,
+      view: ui.view,
+    }));
+  } catch {
+    /* Ignore private-mode storage failures. */
+  }
+}
+
+function restoreSession() {
+  try {
+    const raw = sessionStorage.getItem("daybook-ui");
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved.screen !== "trip") return;
+    const trip = state.trips.find((entry) => entry.id === saved.tripId);
+    if (!trip) return;
+    ui.screen = "trip";
+    ui.tripId = trip.id;
+    ui.view = saved.view === "board" ? "board" : "overview";
+    ui.scrollToday = tripIncludesToday(trip);
+    ui.forceTop = !ui.scrollToday;
+  } catch {
+    /* Ignore a broken session value. */
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", boot);
+} else {
+  boot();
+}
