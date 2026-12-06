@@ -243,7 +243,9 @@ function normalizeChangeLog(raw) {
       toDay: isDate(entry.toDay) ? String(entry.toDay) : null,
       action,
       itemId: String(entry.itemId || "").trim(),
+      tripId: String(entry.tripId || "").trim(),
       byName: String(entry.byName || "").trim().slice(0, 40),
+      byUid: String(entry.byUid || "").trim(),
       positionsBefore: moved ? normalizePositions(entry.positionsBefore) : [],
       positionsAfter: moved ? normalizePositions(entry.positionsAfter) : [],
     });
@@ -335,8 +337,9 @@ export function createLocalAdapter() {
     writeLocalStorage(value);
   }
 
-  return {
+  const api = {
     kind: "local",
+    saveSynced: true,
     async load() {
       const raw = await readRaw();
       if (!raw) {
@@ -355,6 +358,7 @@ export function createLocalAdapter() {
     async save(state) {
       const next = normalize({ ...state, schemaVersion: 1, seeded: true });
       await writeRaw(next);
+      api.saveSynced = true;
     },
     async peek() {
       const raw = await readRaw();
@@ -369,4 +373,5 @@ export function createLocalAdapter() {
       return () => {};
     },
   };
+  return api;
 }

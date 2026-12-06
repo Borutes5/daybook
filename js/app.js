@@ -5,7 +5,7 @@
 
 import { installDrag } from "./drag.js";
 import { createLocalAdapter, normalize } from "./storage.js";
-import { applyNorthernLightsLocations } from "./sync.js";
+import { applyNorthernLightsLocations, itemUpdateLabel, markItemSeenState, markTripSeenState, unseenChangesForTrip } from "./sync.js";
 import {
   CATEGORIES,
   APP_VERSION,
@@ -61,6 +61,7 @@ const ui = {
   sync: "signed-out",
   syncDetail: null,
   account: null,
+  seen: { trips: {}, items: {} },
   scrollToday: false,
   forceTop: false,
 };
@@ -79,6 +80,7 @@ let toastTimer = 0;
 
 async function boot() {
   ui.online = navigator.onLine;
+  ui.seen = readSeen();
   wire();
   registerSW();
   const config = globalThis.DAYBOOK_FIREBASE;
@@ -183,7 +185,13 @@ function bindAdapter() {
       }
       if (adapter?.kind !== "firebase") return;
       ui.sync = status?.mode || "signed-out";
-      ui.account = status?.account || null;
+      const nextAccount = status?.account || null;
+      if (nextAccount?.uid !== ui.account?.uid) {
+        ui.account = nextAccount;
+        ui.seen = readSeen();
+      } else {
+        ui.account = nextAccount;
+      }
       ui.syncDetail = status?.detail || null;
       paintSync();
     });
@@ -348,7 +356,19 @@ async function handleAction(action, el) {
       if (trip) openItemForm(trip, null, el.dataset.day === "ideas" ? null : el.dataset.day);
       break;
     case "edit-item":
+      if (itemId && ui.tripId) acknowledgeItem(ui.tripId, itemId);
       openItemEditor(itemId);
+      render();
+      break;
+    case "open-recent":
+    case "more-menu":
+      openMoreMenu();
+      break;
+    case "mark-seen":
+      if (ui.tripId) {
+        acknowledgeTrip(ui.tripId);
+        render();
+      }
       break;
     case "undo-change":
       await undoChange(el.dataset.changeId);
@@ -357,13 +377,7 @@ async function handleAction(action, el) {
       if (trip && isDate(el.dataset.day)) openLocationForm(trip, el.dataset.day);
       break;
     case "clear-day-location":
-      if (trip && isDate(el.dataset.day)) {
-        setDayLocation(trip, el.dataset.day, "");
-        await commit("Location cleared");
-      }
-      break;
-    case "more-menu":
-      openMoreMenu();
+      if (trip && isDate(el.dataset.day)) await commitDayLocation(trip, el.dataset.day, "");
       break;
     case "edit-trip":
       if (trip) openTripForm(trip);
@@ -554,8 +568,9 @@ function headerHtml(inTrip) {
   const back = inTrip
     ? '<button type="button" class="back-btn" data-action="back">Trips</button>'
     : '<span class="back-spacer"></span>';
+  const moreDot = inTrip && unseenCount(ui.tripId) ? '<span class="unseen-dot" aria-hidden="true"></span>' : "";
   const more = inTrip
-    ? '<button type="button" class="text-btn" data-action="more-menu">More</button>'
+    ? `<button type="button" class="text-btn more-btn" data-action="more-menu">More${moreDot}</button>`
     : '<span class="back-spacer"></span>';
   return `<header class="top"><div class="wrap top-inner">${back}<div class="brand"><span class="logo" aria-hidden="true"></span><span class="brand-name">Daybook</span><span class="version">v${APP_VERSION}</span></div>${more}</div><p class="sync-status" data-net data-online="${syncOnlineFlag()}" data-sync="${escapeHtml(ui.sync)}"><span class="dot" aria-hidden="true"></span><span class="net-label">${escapeHtml(syncLabel(ui.sync))}</span></p></header>`;
 }
@@ -578,7 +593,9 @@ function tripCard(trip) {
   const count = state.items.filter((item) => item.tripId === trip.id).length;
   const days = inclusiveDays(trip.startDate, trip.endDate);
   const badge = trip.sample ? '<span class="badge">Example</span>' : "";
-  return `<button type="button" class="trip-card" data-action="open-trip" data-trip-id="${escapeHtml(trip.id)}"><span class="trip-card-top"><span class="trip-card-name">${escapeHtml(trip.name)}</span>${badge}</span><span class="trip-card-dates">${escapeHtml(formatRange(trip.startDate, trip.endDate))}</span><span class="trip-card-meta">${days} ${days === 1 ? "day" : "days"} · ${count} ${count === 1 ? "item" : "items"}</span></button>`;
+  const updates = unseenCount(trip.id);
+  const updateBadge = updates ? `<span class="unseen-count">${updates}</span>` : "";
+  return `<button type="button" class="trip-card" data-action="open-trip" data-trip-id="${escapeHtml(trip.id)}"><span class="trip-card-top"><span class="trip-card-name">${escapeHtml(trip.name)}</span>${updateBadge}${badge}</span><span class="trip-card-dates">${escapeHtml(formatRange(trip.startDate, trip.endDate))}</span><span class="trip-card-meta">${days} ${days === 1 ? "day" : "days"} · ${count} ${count === 1 ? "item" : "items"}</span></button>`;
 }
 
 function tripHtml(trip) {
@@ -599,7 +616,14 @@ function overviewHtml(trip) {
   const today = todayISO();
   const days = eachDay(trip.startDate, trip.endDate).map((day) => daySection(trip, day, day === today));
   days.push(daySection(trip, null, false));
-  return days.join("");
+  return `${updatesBanner(trip)}${days.join("")}`;
+}
+
+function updatesBanner(trip) {
+  const count = unseenCount(trip.id);
+  if (!count) return "";
+  const word = count === 1 ? "update" : "updates";
+  return `<div class="updates-banner"><p>${count} ${word} since you last opened · <button type="button" class="text-btn inline" data-action="open-recent">View</button></p><button type="button" class="text-btn" data-action="mark-seen">Mark all seen</button></div>`;
 }
 
 function daySection(trip, day, isToday) {
@@ -612,16 +636,24 @@ function daySection(trip, day, isToday) {
   const location = day ? String(trip.dayLocations?.[day] || "").trim() : "";
   const locationLine = location ? `<span class="day-location">${escapeHtml(location)}</span>` : "";
   const summaries = items.length
-    ? items.map(summaryLine).join("")
+    ? items.map((item) => summaryLine(trip, item)).join("")
     : `<span class="summary-empty">${day ? "Nothing planned" : "Nothing parked"}</span>`;
   const details = expanded ? detailBlock(trip, day, items) : `<button type="button" class="summaries" data-action="toggle-day" data-day="${key}">${summaries}</button>`;
   return `<section class="day${isToday ? " is-today" : ""}${expanded ? " is-expanded" : ""}${day ? "" : " is-ideas"}" data-day="${key}" data-today="${isToday ? "1" : "0"}" data-expanded="${expanded ? "1" : "0"}"><div class="day-head-row"><button type="button" class="day-toggle" data-action="toggle-day" data-day="${key}" aria-expanded="${expanded}"><span class="day-label-row"><span class="day-label">${escapeHtml(label)}</span><span class="day-num">${escapeHtml(meta)}</span>${todayPill}<span class="chevron">${ICONS.chevron}</span></span>${locationLine}</button><button type="button" class="add-btn" data-action="add-item" data-day="${key}" aria-label="Add item on ${escapeHtml(label)}">+</button></div>${details}</section>`;
 }
 
-function summaryLine(item) {
+function summaryLine(trip, item) {
   const time = formatTimeSpan(item);
   const clock = time ? `<span class="summary-time">${escapeHtml(time)}</span>` : "";
-  return `<span class="summary-line">${clock}<span class="summary-title">${escapeHtml(item.title)}</span></span>`;
+  const tag = updateTag(trip, item);
+  const updated = tag ? " is-updated" : "";
+  return `<span class="summary-line${updated}">${clock}<span class="summary-title">${escapeHtml(item.title)}</span>${tag}</span>`;
+}
+
+function updateTag(trip, item) {
+  const label = itemUpdateLabel(unseenForItem(trip.id, item.id));
+  if (!label) return "";
+  return `<span class="update-tag">${escapeHtml(label)}</span>`;
 }
 
 function detailBlock(trip, day, items) {
@@ -641,7 +673,9 @@ function detailCard(item) {
   if (item.bookingRef) bits.push(`<p class="ref">${escapeHtml(item.bookingRef)}</p>`);
   if (item.notes) bits.push(`<p class="notes">${escapeHtml(item.notes).replace(/\n/g, "<br>")}</p>`);
   const links = mapLinks(item).map((link) => `<a class="btn" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join("");
-  return `<article class="detail" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}"><div class="detail-top"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span class="detail-kicker">${time ? `${escapeHtml(time)} · ` : ""}${escapeHtml(category.label)}</span><button type="button" class="text-btn" data-action="edit-item" data-item-id="${escapeHtml(item.id)}">Edit</button></div><h3>${escapeHtml(item.title)}</h3>${bits.join("")}${links ? `<div class="map-row">${links}</div>` : ""}</article>`;
+  const tag = updateTag(currentTrip(), item);
+  const updated = tag ? " is-updated" : "";
+  return `<article class="detail${updated}" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}"><div class="detail-top"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span class="detail-kicker">${time ? `${escapeHtml(time)} · ` : ""}${escapeHtml(category.label)}</span>${tag}<button type="button" class="text-btn" data-action="edit-item" data-item-id="${escapeHtml(item.id)}">Edit</button></div><h3>${escapeHtml(item.title)}</h3>${bits.join("")}${links ? `<div class="map-row">${links}</div>` : ""}</article>`;
 }
 
 function boardHtml(trip) {
@@ -677,7 +711,9 @@ function cardHtml(item) {
   const category = categoryById(item.category);
   const time = formatTimeSpan(item);
   const place = item.place ? `<span class="card-place">${escapeHtml(item.place)}</span>` : "";
-  return `<article class="card" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false"><button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button></article>`;
+  const tag = updateTag(currentTrip(), item);
+  const updated = tag ? " is-updated" : "";
+  return `<article class="card${updated}" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false">${tag}<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button></article>`;
 }
 
 function openSheet(html, focusSelector) {
@@ -733,9 +769,23 @@ async function saveDayLocation(form) {
   const data = new FormData(form);
   const day = String(data.get("day") || "");
   if (!isDate(day)) return;
-  const text = String(data.get("location") || "");
+  await commitDayLocation(trip, day, String(data.get("location") || ""));
+}
+
+async function commitDayLocation(trip, day, text) {
+  const before = String(trip.dayLocations?.[day] || "");
   setDayLocation(trip, day, text);
-  await commit(text.trim() ? "Location saved" : "Location cleared");
+  const after = String(trip.dayLocations?.[day] || "");
+  if (before === after) return;
+  recordChange({
+    action: "edited",
+    title: `Location: ${formatDayHeading(day)}`,
+    itemId: "",
+    tripId: trip.id,
+    fromDay: day,
+    toDay: day,
+  });
+  await commit("Saved");
 }
 
 function setDayLocation(trip, day, text) {
@@ -758,10 +808,13 @@ function openItemEditor(id) {
 function openMoreMenu() {
   const trip = currentTrip();
   if (!trip) return;
+  const unseenIds = new Set(unseenForTrip(trip.id).map((entry) => entry.id));
+  acknowledgeTrip(trip.id);
   const who = ui.account
     ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block menu-btn" data-action="sign-out">Sign out</button>`
     : "";
-  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2>${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml()}${syncDetailsBlock()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2>${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml(unseenIds)}<button type="button" class="btn btn-block" data-action="mark-seen">Mark all seen</button>${syncDetailsBlock()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+  render();
 }
 
 function syncDetailsBlock() {
@@ -780,14 +833,16 @@ function syncDetailHtml() {
   return lines.join("<br>");
 }
 
-function changesHtml() {
+function changesHtml(unseenIds = new Set()) {
   const entries = [...(state.changeLog || [])].reverse();
   const undoable = latestUndoableChange(state.changeLog, state.items);
   const rows = entries.map((entry) => {
+    const unseen = unseenIds.has(entry.id);
     const undo = undoable && undoable.id === entry.id
       ? `<button type="button" class="text-btn" data-action="undo-change" data-change-id="${escapeHtml(entry.id)}">Undo</button>`
       : "";
-    return `<li><span class="change-text">${escapeHtml(formatChange(entry))}</span>${undo}</li>`;
+    const mark = unseen ? '<span class="unseen-dot" aria-hidden="true"></span>' : "";
+    return `<li class="${unseen ? "is-unseen" : ""}">${mark}<span class="change-text">${escapeHtml(formatChange(entry))}</span>${undo}</li>`;
   }).join("");
   const body = rows
     ? `<ul class="change-log">${rows}</ul>`
@@ -932,6 +987,7 @@ async function saveItem(form) {
       action: "added",
       title: item.title,
       itemId: item.id,
+      tripId: trip.id,
       fromDay: null,
       toDay: item.day,
     });
@@ -959,6 +1015,7 @@ async function saveItem(form) {
     action: "edited",
     title: item.title,
     itemId: item.id,
+    tripId: trip.id,
     fromDay: previous,
     toDay: item.day,
   });
@@ -1009,6 +1066,7 @@ async function commitMove(item, trip, fromDay, positionsBefore) {
     action: "moved",
     title: item.title,
     itemId: item.id,
+    tripId: trip.id,
     fromDay,
     toDay,
     positionsBefore,
@@ -1035,6 +1093,7 @@ async function deleteItem(id) {
     action: "deleted",
     title,
     itemId: id,
+    tripId: trip?.id || "",
     fromDay: key,
     toDay: null,
   });
@@ -1154,7 +1213,7 @@ async function commit(message) {
   }
   closeSheet();
   render();
-  if (message) toast(message);
+  if (message) toast(savePhrase(), { force: true });
   return true;
 }
 
@@ -1221,11 +1280,69 @@ function toast(message, options = {}) {
 
 function showMoveToast(title, day) {
   const entry = latestUndoableChange(state.changeLog, state.items);
-  toast(`Moved ${title} to ${dayLabel(day)} · `, {
+  const phrase = adapter?.kind === "firebase" ? ` · ${savePhrase()}` : "";
+  toast(`Moved ${title} to ${dayLabel(day)}${phrase} · `, {
     duration: 6000,
     undoId: entry?.id || "",
     force: true,
   });
+}
+
+function seenStorageKey() {
+  return `daybook-seen:${ui.account?.uid || "local"}`;
+}
+
+function readSeen() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(seenStorageKey()) || "{}");
+    return {
+      trips: raw?.trips && typeof raw.trips === "object" ? raw.trips : {},
+      items: raw?.items && typeof raw.items === "object" ? raw.items : {},
+    };
+  } catch {
+    return { trips: {}, items: {} };
+  }
+}
+
+function writeSeen(seen) {
+  ui.seen = seen;
+  try {
+    localStorage.setItem(seenStorageKey(), JSON.stringify(seen));
+  } catch {
+    /* Private mode can refuse storage. Indicators still work until reload. */
+  }
+}
+
+function viewer() {
+  return { uid: ui.account?.uid || "", firstName: ui.account?.firstName || "" };
+}
+
+function unseenForTrip(tripId) {
+  const trip = state.trips.find((entry) => entry.id === tripId);
+  if (!trip) return [];
+  return unseenChangesForTrip(state.changeLog, trip, state.items, ui.seen, viewer());
+}
+
+function unseenCount(tripId) {
+  return unseenForTrip(tripId).length;
+}
+
+function unseenForItem(tripId, itemId) {
+  return unseenForTrip(tripId).filter((entry) => entry.itemId === itemId);
+}
+
+function acknowledgeTrip(tripId) {
+  writeSeen(markTripSeenState(ui.seen, tripId, Date.now()));
+}
+
+function acknowledgeItem(tripId, itemId) {
+  writeSeen(markItemSeenState(ui.seen, tripId, itemId));
+}
+
+function savePhrase() {
+  if (adapter?.kind !== "firebase") return "Saved";
+  if (navigator.onLine === false || adapter.saveSynced === false) return "Saved · will sync when online";
+  return "Saved · synced to family";
 }
 
 function recordChange(entry) {
@@ -1238,7 +1355,9 @@ function recordChange(entry) {
     toDay: entry.toDay ?? null,
     action: entry.action,
     itemId: entry.itemId || "",
-    byName: ui.account?.firstName || "",
+    tripId: entry.tripId || currentTrip()?.id || "",
+    byName: entry.byName ?? (ui.account?.firstName || ""),
+    byUid: entry.byUid ?? (ui.account?.uid || ""),
     positionsBefore: entry.positionsBefore || [],
     positionsAfter: entry.positionsAfter || [],
   });
@@ -1260,6 +1379,7 @@ async function undoChange(id) {
     action: "moved",
     title: item.title,
     itemId: item.id,
+    tripId: trip.id,
     fromDay: entry.toDay ?? null,
     toDay: entry.fromDay ?? null,
     positionsBefore: entry.positionsAfter,

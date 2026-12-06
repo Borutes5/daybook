@@ -14,9 +14,14 @@ import {
   fillMissingDayLocations,
   firstNameFromAccount,
   householdPaths,
+  isUnseenChange,
+  itemUpdateLabel,
+  markItemSeenState,
+  markTripSeenState,
   mergeById,
   NORTHERN_LIGHTS_2026_LOCATIONS,
   syncMode,
+  unseenChangesForTrip,
 } from "../js/sync.js";
 import {
   buildBackup,
@@ -191,12 +196,43 @@ function checkModel() {
     }],
   });
   assertUnit(named.changeLog[0].byName === "Mitch", "byName is trimmed");
+  const fiveMin = named.changeLog[0].at + 5 * 60000;
   assertUnit(
-    formatChangeLine(named.changeLog[0]) === "3:40 PM · Mitch moved Reine: Tue 22 Dec -> Wed 23 Dec",
-    `named change line was ${formatChangeLine(named.changeLog[0])}`,
+    formatChangeLine(named.changeLog[0], fiveMin) === "Mitch moved Reine from Tue 22 to Wed 23 · 5 min ago",
+    `named change line was ${formatChangeLine(named.changeLog[0], fiveMin)}`,
+  );
+  const edited = {
+    ...named.changeLog[0],
+    action: "edited",
+    title: "King Crab Safari",
+    byName: "Mitch",
+  };
+  assertUnit(
+    formatChangeLine(edited, fiveMin) === "Mitch edited King Crab Safari · 5 min ago",
+    `edited line was ${formatChangeLine(edited, fiveMin)}`,
   );
   const unnamed = { ...named.changeLog[0], byName: "" };
-  assertUnit(formatChangeLine(unnamed).includes("· Moved Reine:"), "local change line has no name");
+  assertUnit(formatChangeLine(unnamed, unnamed.at).startsWith("Moved Reine from Tue 22 to Wed 23"), "local change line has no name");
+  const denn = { uid: "denn", firstName: "Denn" };
+  const mitchEdit = { id: "c1", at: 200, action: "edited", title: "King Crab Safari", itemId: "crab", tripId: "t", byName: "Mitch", byUid: "mitch" };
+  const dennEdit = { id: "c2", at: 300, action: "edited", title: "Mine", itemId: "mine", tripId: "t", byName: "Denn", byUid: "denn" };
+  const oldMitch = { ...mitchEdit, id: "c0", at: 50, itemId: "old" };
+  assertUnit(!isUnseenChange(dennEdit, { lastSeenAt: 0, viewer: denn }), "own change is not unseen");
+  assertUnit(isUnseenChange(mitchEdit, { lastSeenAt: 100, viewer: denn }), "other change after lastSeenAt is unseen");
+  assertUnit(!isUnseenChange(oldMitch, { lastSeenAt: 100, viewer: denn }), "other change before lastSeenAt is seen");
+  assertUnit(!isUnseenChange(mitchEdit, { lastSeenAt: 100, seenItemIds: ["crab"], viewer: denn }), "dismissing one item clears only that item");
+  const trip = { id: "t" };
+  const tripItems = [{ id: "crab", tripId: "t" }, { id: "mine", tripId: "t" }, { id: "old", tripId: "t" }];
+  let seen = { trips: { t: 100 }, items: {} };
+  let unseen = unseenChangesForTrip([oldMitch, mitchEdit, dennEdit], trip, tripItems, seen, denn);
+  assertUnit(unseen.map((entry) => entry.id).join() === "c1", `unseen set was ${unseen.map((entry) => entry.id).join()}`);
+  assertUnit(itemUpdateLabel(unseen) === "Updated by Mitch", "item tag uses the latest other edit");
+  seen = markItemSeenState(seen, "t", "crab");
+  unseen = unseenChangesForTrip([oldMitch, mitchEdit, dennEdit], trip, tripItems, seen, denn);
+  assertUnit(unseen.length === 0, "item seen set clears that tag");
+  seen = markTripSeenState({ trips: {}, items: { t: { crab: true } } }, "t", 1000);
+  assertUnit(seen.trips.t === 1000 && Object.keys(seen.items.t).length === 0, "mark all seen resets the trip");
+  assertUnit(unseenChangesForTrip([mitchEdit], trip, tripItems, seen, denn).length === 0, "lastSeenAt hides older updates");
   const paths = householdPaths("reyes");
   assertUnit(paths.trips === "households/reyes/trips", "trip path");
   assertUnit(paths.items === "households/reyes/items", "item path");
@@ -390,7 +426,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.4.0") throw new Error(`version label is ${version}`);
+  if (version !== "v0.5.0") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -633,7 +669,7 @@ async function runPhone(page) {
   }
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("heading", { name: "Recent changes" }).waitFor();
-  await page.getByText(/1?\d:\d{2} (AM|PM) · Moved Check in at Example Hotel: Sat 5 Dec -> Sun 6 Dec/).waitFor();
+  await page.getByText(/Moved Check in at Example Hotel from Sat 5 to Sun 6/).waitFor();
   if ((await page.locator(".change-log [data-action='undo-change']").count()) !== 1) {
     throw new Error("recent changes should offer undo for the latest move only");
   }

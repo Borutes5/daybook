@@ -109,6 +109,69 @@ export function applyNorthernLightsLocations(trips) {
   return changed;
 }
 
+export function isOwnChange(entry, viewer) {
+  if (!entry) return false;
+  const uid = String(viewer?.uid || "");
+  const name = String(viewer?.firstName || "");
+  if (uid && entry.byUid) return entry.byUid === uid;
+  if (name && entry.byName) return entry.byName === name;
+  return !entry.byName && !entry.byUid;
+}
+
+export function changeBelongsToTrip(entry, trip, items) {
+  if (!entry || !trip) return false;
+  if (entry.tripId) return entry.tripId === trip.id;
+  if (!entry.itemId) return false;
+  const item = (items || []).find((candidate) => candidate.id === entry.itemId);
+  return item?.tripId === trip.id;
+}
+
+/** Another person's change newer than lastSeenAt, and not individually dismissed. */
+export function isUnseenChange(entry, { lastSeenAt = 0, seenItemIds = [], viewer } = {}) {
+  if (!entry || isOwnChange(entry, viewer)) return false;
+  if (Number(entry.at) <= Number(lastSeenAt || 0)) return false;
+  if (entry.itemId && seenItemIds.includes(entry.itemId)) return false;
+  return true;
+}
+
+export function unseenChangesForTrip(changes, trip, items, seen, viewer) {
+  const lastSeenAt = Number(seen?.trips?.[trip.id] || 0);
+  const itemMap = seen?.items?.[trip.id] || {};
+  const seenItemIds = Object.keys(itemMap).filter((id) => itemMap[id]);
+  return (changes || []).filter((entry) => changeBelongsToTrip(entry, trip, items) && isUnseenChange(entry, {
+    lastSeenAt,
+    seenItemIds,
+    viewer,
+  }));
+}
+
+export function itemUpdateLabel(changes) {
+  const visible = (changes || []).filter((entry) => entry.action !== "deleted");
+  if (!visible.length) return "";
+  const latest = visible[visible.length - 1];
+  const name = latest.byName || "Someone";
+  return latest.action === "added" ? `Added by ${name}` : `Updated by ${name}`;
+}
+
+export function markTripSeenState(seen, tripId, now) {
+  const next = {
+    trips: { ...(seen?.trips || {}) },
+    items: { ...(seen?.items || {}) },
+  };
+  next.trips[tripId] = now;
+  next.items[tripId] = {};
+  return next;
+}
+
+export function markItemSeenState(seen, tripId, itemId) {
+  const next = {
+    trips: { ...(seen?.trips || {}) },
+    items: { ...(seen?.items || {}) },
+  };
+  next.items[tripId] = { ...(next.items[tripId] || {}), [itemId]: true };
+  return next;
+}
+
 export function snapshotRecords(docs) {
   return docs.map((entry) => {
     const data = entry.data && typeof entry.data === "function" ? entry.data() : entry.data || entry;

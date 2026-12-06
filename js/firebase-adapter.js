@@ -73,6 +73,7 @@ function accountOf(user) {
     name: String(user.displayName || "").trim() || firstName,
     email: String(user.email || "").trim(),
     firstName,
+    uid: String(user.uid || ""),
   };
 }
 
@@ -254,25 +255,26 @@ export async function createFirebaseAdapter(config) {
       }
       await batch.commit();
     }
-    if (ops.length && onlineNow()) {
-      // Server ack. The metadata listeners flip hasPendingWrites; this wait
-      // covers a queued write from this session. A timeout must not fail the
-      // save: the write is already in the local cache.
-      let timer = 0;
-      try {
-        await Promise.race([
-          waitForPendingWrites(db),
-          new Promise((resolve) => {
-            timer = setTimeout(resolve, 12000);
-          }),
-        ]);
-      } catch (error) {
-        lastError = String(error?.code || "wait-failed");
-      } finally {
-        clearTimeout(timer);
-      }
+    if (!ops.length) return onlineNow();
+    if (!onlineNow()) return false;
+    let timer = 0;
+    let acked = false;
+    try {
+      await Promise.race([
+        waitForPendingWrites(db).then(() => {
+          acked = true;
+        }),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 12000);
+        }),
+      ]);
+    } catch (error) {
+      lastError = String(error?.code || "wait-failed");
+      acked = false;
+    } finally {
+      clearTimeout(timer);
     }
-    return ops.length;
+    return acked;
   }
 
   if (typeof window !== "undefined") {
@@ -280,8 +282,9 @@ export async function createFirebaseAdapter(config) {
     window.addEventListener("offline", emitSync);
   }
 
-  return {
+  const api = {
     kind: "firebase",
+    saveSynced: true,
     currentUser() {
       return auth.currentUser;
     },
@@ -323,7 +326,7 @@ export async function createFirebaseAdapter(config) {
       const base = serverState || emptyState();
       try {
         if (!unsubs.length) await watch();
-        await writeDiff(base, desired);
+        api.saveSynced = await writeDiff(base, desired);
       } catch (error) {
         throw mapError(error);
       }
@@ -361,6 +364,7 @@ export async function createFirebaseAdapter(config) {
       };
     },
   };
+  return api;
 }
 
 function signInMessage(code) {

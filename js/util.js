@@ -3,7 +3,7 @@
  * and can shift a Singapore evening onto the next day.
  */
 
-export const APP_VERSION = "0.4.0";
+export const APP_VERSION = "0.5.0";
 export const MAX_TRIP_DAYS = 92;
 export const MAX_RENDER_DAYS = 400;
 
@@ -88,19 +88,34 @@ export function formatDayHeading(iso) {
   return `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]}`;
 }
 
-/** One recent-changes line. A named editor reads `3:40 PM · Mitch moved Reine: …`. */
-export function formatChangeLine(entry) {
-  const time = formatClock(entry.at);
-  const named = Boolean(entry.byName);
-  const prefix = named ? `${time} · ${entry.byName} ` : `${time} · `;
+export function shortDayLabel(iso) {
+  if (!iso) return "Ideas";
+  const date = parseISODate(iso);
+  return `${WEEKDAYS[date.getDay()]} ${date.getDate()}`;
+}
+
+export function formatRelativeTime(at, now = Date.now()) {
+  const delta = Math.max(0, Number(now) - Number(at));
+  const minutes = Math.floor(delta / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return hours === 1 ? "1 hr ago" : `${hours} hr ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day ago" : `${days} days ago`;
+}
+
+/** Recent-changes line, e.g. `Mitch edited King Crab Safari · 5 min ago`. */
+export function formatChangeLine(entry, now = Date.now()) {
+  const name = String(entry.byName || "").trim();
+  const rel = formatRelativeTime(entry.at, now);
   if (entry.action === "moved") {
-    const from = entry.fromDay ? formatDayHeading(entry.fromDay) : "Ideas";
-    const to = entry.toDay ? formatDayHeading(entry.toDay) : "Ideas";
-    return `${prefix}${named ? "moved" : "Moved"} ${entry.title}: ${from} -> ${to}`;
+    const verb = name ? `${name} moved` : "Moved";
+    return `${verb} ${entry.title} from ${shortDayLabel(entry.fromDay)} to ${shortDayLabel(entry.toDay)} · ${rel}`;
   }
-  if (entry.action === "added") return `${prefix}${named ? "added" : "Added"} ${entry.title}`;
-  if (entry.action === "deleted") return `${prefix}${named ? "deleted" : "Deleted"} ${entry.title}`;
-  return `${prefix}${named ? "edited" : "Edited"} ${entry.title}`;
+  const verb = entry.action === "added" ? "added" : entry.action === "deleted" ? "deleted" : "edited";
+  const lead = name ? `${name} ${verb}` : `${verb.charAt(0).toUpperCase()}${verb.slice(1)}`;
+  return `${lead} ${entry.title} · ${rel}`;
 }
 
 /** Local time like `1:22 PM`, for the recent-changes list. */

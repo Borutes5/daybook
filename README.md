@@ -16,7 +16,7 @@ Open `http://127.0.0.1:8080` on the phone, or host the folder on GitHub Pages. A
 
 On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the icon is the pine notebook, and the app opens full screen. The same files work on iPad.
 
-The header shows `v0.4.0` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.5.0` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -38,7 +38,7 @@ The column heading shows that day's place, same as Overview. Tap the heading or 
 
 ### Recent changes
 
-**More → Recent changes** lists the last 50 adds, edits, deletes, and moves kept on this device. A move looks like `3:40 PM · Mitch moved Reine: Tue 22 Dec -> Wed 23 Dec` once you are signed in, or `1:22 PM · Moved Reine: Tue 22 Dec -> Wed 23 Dec` on this device only. The newest move has **Undo** when that card is still where the move left it. The list is included in Export backup and is still there after a reload.
+**More → Recent changes** lists the last 50 adds, edits, deletes, moves, and day-place edits. A line looks like `Mitch edited King Crab Safari · 5 min ago` or `Mitch moved Reine from Sun 20 to Mon 21 · 5 min ago`. Your own changes are not marked as new. Someone else's changes since you last opened Recent changes show a tag on the item (`Updated by Mitch` or `Added by Mitch`), a dot on More, a count on the trip, and a banner: `3 updates since you last opened · View`. **View** or **Mark all seen** clears them on this phone only. The list is included in Export backup and is still there after a reload.
 
 ### Items
 
@@ -155,7 +155,7 @@ The home-screen icon is a separate app with its own storage. iOS often opens the
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.4.0`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.5.0`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 
