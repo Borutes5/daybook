@@ -16,7 +16,7 @@ Open `http://127.0.0.1:8080` on the phone, or host the folder on GitHub Pages. A
 
 On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the icon is the pine notebook, and the app opens full screen. The same files work on iPad.
 
-The header shows `v0.3.1` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.3.2` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -155,7 +155,7 @@ The home-screen icon is a separate app with its own storage. iOS often opens the
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.3.1`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.3.2`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 

@@ -8,7 +8,16 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { normalize as normalizeState } from "../js/storage.js";
-import { diffById, firstNameFromAccount, householdPaths, mergeById, syncMode } from "../js/sync.js";
+import {
+  applyNorthernLightsLocations,
+  diffById,
+  fillMissingDayLocations,
+  firstNameFromAccount,
+  householdPaths,
+  mergeById,
+  NORTHERN_LIGHTS_2026_LOCATIONS,
+  syncMode,
+} from "../js/sync.js";
 import {
   buildBackup,
   eachDay,
@@ -218,6 +227,30 @@ function checkModel() {
   assertUnit(syncMode({ online: true, listeners: { ...listeners, items: heard(false, true) } }) === "syncing", "pending write stays syncing");
   assertUnit(syncMode({ online: false, listeners }) === "offline", "offline wins");
   assertUnit(syncMode({ online: true, listeners: { trips: { seen: false, fromCache: true, pending: false } } }) === "syncing", "unseen listener stays syncing");
+  const lights = [{
+    id: "northern-lights-2026",
+    name: "Northern Lights 2026",
+    startDate: "2026-12-19",
+    endDate: "2026-12-31",
+    dayLocations: { "2026-12-29": "Custom Helsinki" },
+  }];
+  assertUnit(applyNorthernLightsLocations(lights), "fills missing northern lights places");
+  assertUnit(lights[0].dayLocations["2026-12-29"] === "Custom Helsinki", "existing place is kept");
+  assertUnit(lights[0].dayLocations["2026-12-19"] === "Singapore → Helsinki (overnight flight)", "missing place is filled");
+  assertUnit(!applyNorthernLightsLocations(lights), "second fill is a no-op");
+  const kept = normalizeState({ schemaVersion: 1, trips: lights, items: [] });
+  const lightsAgain = normalizeState({
+    schemaVersion: 1,
+    trips: [JSON.parse(JSON.stringify(kept.trips[0]))],
+    items: [],
+  });
+  const dropped = Object.keys(NORTHERN_LIGHTS_2026_LOCATIONS).filter((day) => (
+    lightsAgain.trips[0].dayLocations[day] !== (day === "2026-12-29" ? "Custom Helsinki" : NORTHERN_LIGHTS_2026_LOCATIONS[day])
+  ));
+  assertUnit(dropped.length === 0, `dayLocations dropped: ${dropped.join(",")}`);
+  const blank = { dayLocations: { "2026-12-22": "   " } };
+  assertUnit(fillMissingDayLocations(blank, { "2026-12-22": "Lofoten Islands", "2026-12-30": "Helsinki" }), "blank place is missing");
+  assertUnit(blank.dayLocations["2026-12-22"] === "Lofoten Islands" && blank.dayLocations["2026-12-30"] === "Helsinki", "blank key filled");
 }
 
 function startServer() {
@@ -357,7 +390,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.3.1") throw new Error(`version label is ${version}`);
+  if (version !== "v0.3.2") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");

@@ -5,6 +5,7 @@
 
 import { installDrag } from "./drag.js";
 import { createLocalAdapter, normalize } from "./storage.js";
+import { applyNorthernLightsLocations } from "./sync.js";
 import {
   CATEGORIES,
   APP_VERSION,
@@ -207,6 +208,7 @@ async function startLocal() {
     showFatal(error);
     return;
   }
+  await backfillNorthernLights();
   bindAdapter();
   restoreSession();
   render();
@@ -229,6 +231,7 @@ async function enterShared() {
     return;
   }
   const upload = await localHousehold();
+  if (upload) applyNorthernLightsLocations(upload.trips);
   if (!cloud.trips.length && upload) {
     state = cloud;
     ui.screen = "trips";
@@ -240,8 +243,19 @@ async function enterShared() {
     return;
   }
   state = cloud;
+  await backfillNorthernLights();
   restoreSession();
   render();
+}
+
+async function backfillNorthernLights() {
+  if (!applyNorthernLightsLocations(state.trips) || !adapter) return;
+  try {
+    const saved = await adapter.save(normalize(state));
+    if (saved) state = normalize(saved);
+  } catch {
+    /* The lines stay in memory. The next open tries the write again. */
+  }
 }
 
 async function localHousehold() {

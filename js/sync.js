@@ -65,6 +65,50 @@ export function mergeById(current, base, desired) {
   return [...currentMap.values()];
 }
 
+/** One-time places for the household trip that was synced before these were stored. */
+export const NORTHERN_LIGHTS_2026_ID = "northern-lights-2026";
+
+export const NORTHERN_LIGHTS_2026_LOCATIONS = {
+  "2026-12-19": "Singapore → Helsinki (overnight flight)",
+  "2026-12-20": "Helsinki → Tromsø",
+  "2026-12-21": "Tromsø → Lofoten (Svolvær)",
+  "2026-12-22": "Lofoten Islands",
+  "2026-12-23": "Lofoten → Narvik",
+  "2026-12-24": "Narvik → Abisko → Lapland",
+  "2026-12-25": "Lapland (Christmas Day)",
+  "2026-12-26": "Lapland, Rovaniemi area",
+  "2026-12-27": "Ranua (glass igloo)",
+  "2026-12-28": "Lapland → Oulu → Helsinki",
+  "2026-12-29": "Helsinki",
+  "2026-12-30": "Helsinki",
+  "2026-12-31": "Helsinki → Singapore",
+};
+
+/** Fill blank or missing keys only. Returns true when the trip object changed. */
+export function fillMissingDayLocations(trip, seed) {
+  if (!trip || !seed) return false;
+  if (!trip.dayLocations || typeof trip.dayLocations !== "object" || Array.isArray(trip.dayLocations)) {
+    trip.dayLocations = {};
+  }
+  let changed = false;
+  for (const [day, text] of Object.entries(seed)) {
+    if (String(trip.dayLocations[day] || "").trim()) continue;
+    const clean = String(text || "").trim();
+    if (!clean) continue;
+    trip.dayLocations[day] = clean;
+    changed = true;
+  }
+  return changed;
+}
+
+export function applyNorthernLightsLocations(trips) {
+  const trip = (trips || []).find((entry) => entry && entry.id === NORTHERN_LIGHTS_2026_ID);
+  if (!trip) return false;
+  const changed = fillMissingDayLocations(trip, NORTHERN_LIGHTS_2026_LOCATIONS);
+  if (changed) trip.updatedAt = Date.now();
+  return changed;
+}
+
 export function snapshotRecords(docs) {
   return docs.map((entry) => {
     const data = entry.data && typeof entry.data === "function" ? entry.data() : entry.data || entry;
