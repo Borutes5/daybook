@@ -400,9 +400,10 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 }
 
 .day {
+  --day-radius: 16px;
   background: var(--bg-elev);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--day-radius);
   margin-bottom: 10px;
   overflow: hidden;
   -webkit-user-select: none;
@@ -410,7 +411,7 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   -webkit-touch-callout: none;
 }
 
-.day.is-today {
+.day.is-today:not(.is-expanded) {
   box-shadow: inset 4px 0 0 var(--accent);
 }
 
@@ -483,8 +484,9 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 .chevron svg { width: 22px; height: 22px; }
 
 .day.is-expanded {
+  --day-border: 2px;
   background: var(--day-open);
-  border: 2px solid var(--accent);
+  border: var(--day-border) solid var(--accent);
   overflow: visible;
 }
 
@@ -493,7 +495,13 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   position: sticky;
   top: var(--app-header-h);
   z-index: 4;
+  margin: 0;
+  max-width: 100%;
   background: var(--day-open);
+  background-clip: padding-box;
+  border-top-left-radius: calc(var(--day-radius) - var(--day-border));
+  border-top-right-radius: calc(var(--day-radius) - var(--day-border));
+  overflow: hidden;
 }
 
 .day.is-expanded .day-head-row.is-stuck {
@@ -705,6 +713,7 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .column.is-today { box-shadow: inset 0 4px 0 var(--accent); }

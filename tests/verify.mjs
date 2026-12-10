@@ -461,7 +461,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.6.2") throw new Error(`version label is ${version}`);
+  if (version !== "v0.6.3") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -1078,9 +1078,27 @@ async function runPhone(page) {
       pill: Boolean(today.querySelector(".today-pill")),
     };
   });
-  if (both.bg !== opened.opened || both.border !== "2px" || !both.shadow || both.shadow === "none" || !both.pill) {
+  if (both.bg !== opened.opened || both.border !== "2px" || !both.pill) {
     throw new Error(`today+open styling is wrong: ${JSON.stringify(both)}`);
   }
+  if (both.shadow && both.shadow !== "none") {
+    throw new Error(`today+open still has a side bar: ${both.shadow}`);
+  }
+  const headFit = await page.evaluate(() => {
+    const card = document.querySelector("section.day.is-expanded");
+    const head = card.querySelector(".day-head-row");
+    const cardBox = card.getBoundingClientRect();
+    const headBox = head.getBoundingClientRect();
+    const border = parseFloat(getComputedStyle(card).borderTopWidth);
+    return {
+      radius: getComputedStyle(head).borderTopLeftRadius,
+      inside: headBox.left >= cardBox.left + border - 0.5
+        && headBox.right <= cardBox.right - border + 0.5
+        && headBox.top >= cardBox.top + border - 0.5,
+    };
+  });
+  if (headFit.radius !== "14px") throw new Error(`open head radius is ${headFit.radius}`);
+  if (!headFit.inside) throw new Error("open head paints outside the card border");
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByRole("heading", { name: "Trips" }).waitFor();
 }
