@@ -3,7 +3,7 @@
  * and can shift a Singapore evening onto the next day.
  */
 
-export const APP_VERSION = "0.5.0";
+export const APP_VERSION = "0.6.0";
 export const MAX_TRIP_DAYS = 92;
 export const MAX_RENDER_DAYS = 400;
 

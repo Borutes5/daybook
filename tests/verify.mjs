@@ -426,7 +426,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.5.0") throw new Error(`version label is ${version}`);
+  if (version !== "v0.6.0") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -445,50 +445,59 @@ async function runPhone(page) {
   if (!manifest.icons?.length) throw new Error("manifest has no icons");
 
   await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
-  await page.locator('[data-today="1"]').waitFor();
-  const todayText = await page.locator('[data-today="1"]').innerText();
-  if (!todayText.includes("Sun 6 Dec") || !/today/i.test(todayText)) {
-    throw new Error(`today row is wrong: ${todayText}`);
+  const sampleDay = page.locator('section[data-day="2026-12-06"]');
+  await sampleDay.waitFor();
+  const today = page.locator('[data-today="1"]');
+  if (await today.count()) {
+    const todayText = await today.innerText();
+    if (!/today/i.test(todayText)) throw new Error(`today row is wrong: ${todayText}`);
+    const todayBox = await today.boundingBox();
+    const viewport = page.viewportSize();
+    if (!todayBox || todayBox.y > viewport.height || todayBox.y + todayBox.height < 0) {
+      throw new Error("today row was not scrolled into view");
+    }
   }
-  const todayBox = await page.locator('[data-today="1"]').boundingBox();
-  const viewport = page.viewportSize();
-  if (!todayBox || todayBox.y > viewport.height || todayBox.y + todayBox.height < 0) {
-    throw new Error("today row was not scrolled into view");
+  if (await sampleDay.getAttribute("data-expanded") !== "0") {
+    throw new Error("sample day starts expanded");
   }
-  if (await page.locator('[data-today="1"]').getAttribute("data-expanded") !== "0") {
-    throw new Error("today starts expanded");
+  if (await page.locator('[data-day="ideas"] .summary-time').count() < 1) {
+    throw new Error("untimed ideas do not reserve a time column");
   }
   await page.screenshot({ path: "/tmp/daybook-phone-overview.png" });
-  await page.locator('[data-today="1"] .day-toggle').click();
-  if (await page.locator('[data-today="1"]').getAttribute("data-expanded") !== "1") {
-    throw new Error("today did not expand");
+  await sampleDay.locator(".day-toggle").click();
+  if (await sampleDay.getAttribute("data-expanded") !== "1") {
+    throw new Error("sample day did not expand");
   }
   await page.getByText("5 Gallery Lane, Sample City").waitFor();
-  const apple = page.locator('[data-today="1"] a', { hasText: "Apple Maps" }).first();
-  const google = page.locator('[data-today="1"] a', { hasText: "Google Maps" }).first();
+  const apple = sampleDay.locator("a", { hasText: "Apple Maps" }).first();
+  const google = sampleDay.locator("a", { hasText: "Google Maps" }).first();
   if (!String(await apple.getAttribute("href")).includes("maps.apple.com")) throw new Error("Apple Maps link missing");
   if (!String(await google.getAttribute("href")).includes("google.com/maps")) throw new Error("Google Maps link missing");
   await page.screenshot({ path: "/tmp/daybook-phone-expanded.png" });
-  await page.locator('[data-today="1"] .day-toggle').click();
-  if (await page.locator('[data-today="1"]').getAttribute("data-expanded") !== "0") {
-    throw new Error("today did not collapse");
+  await sampleDay.locator(".day-toggle").click();
+  if (await sampleDay.getAttribute("data-expanded") !== "0") {
+    throw new Error("sample day did not collapse");
   }
   if (await page.getByText("5 Gallery Lane, Sample City").count()) {
     throw new Error("details stayed visible after collapse");
   }
 
   await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
+  const fieldNames = await page.locator("#item-form [name]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("name") || ""));
+  if (fieldNames.some((name) => /name|title|address|place|location|contact/i.test(name))) {
+    throw new Error(`item fields look like contacts: ${fieldNames.join(",")}`);
+  }
   await page.locator("#item-form button[type='submit']").click();
   if ((await page.locator("#item-form").count()) === 0) throw new Error("empty item was saved");
-  await page.locator("#item-title").fill("Sentinel <walk>");
-  await page.locator("#item-time").fill("16:00");
-  await page.locator("#item-place").fill("Example Park");
-  await page.locator("#item-notes").fill("Bring water");
-  await page.locator("#item-ref").fill("DEMO-ADD");
-  await page.locator("#item-map").fill("javascript:alert(1)");
+  await page.locator("#db-f4").fill("Sentinel <walk>");
+  await page.locator("#db-f5").fill("16:00");
+  await page.locator("#db-f8").fill("Example Park");
+  await page.locator("#db-f12").fill("Bring water");
+  await page.locator("#db-f11").fill("DEMO-ADD");
+  await page.locator("#db-f10").fill("javascript:alert(1)");
   await page.locator("#item-form button[type='submit']").click();
   await page.getByText("Map link needs to be a web address.").waitFor();
-  await page.locator("#item-map").fill("");
+  await page.locator("#db-f10").fill("");
   await page.locator("#item-form button[type='submit']").click();
   const detail = page.locator(".detail", { hasText: "Sentinel <walk>" });
   await detail.waitFor();
@@ -496,7 +505,7 @@ async function runPhone(page) {
   if (detailHtml.includes("<walk>") || detailHtml.includes("<b")) throw new Error(`title was parsed as HTML: ${detailHtml}`);
   await detail.getByText("Bring water").waitFor();
   await detail.getByRole("button", { name: "Edit" }).click();
-  await page.locator("#item-title").fill("Sentinel walk edited");
+  await page.locator("#db-f4").fill("Sentinel walk edited");
   await page.locator("#item-form button[type='submit']").click();
   await page.getByText("Sentinel walk edited").waitFor();
   await page.locator(".detail", { hasText: "Sentinel walk edited" }).getByRole("button", { name: "Edit" }).click();
@@ -507,6 +516,41 @@ async function runPhone(page) {
   await page.getByRole("tab", { name: "Board" }).click();
   await page.locator("[data-board]").waitFor();
   await page.screenshot({ path: "/tmp/daybook-phone-board.png" });
+  if (await page.getByRole("button", { name: "Place", exact: true }).count()) {
+    throw new Error("Place button is still on the board");
+  }
+  const share = page.locator('[data-column][data-day="2026-12-05"] [data-action="copy-day"]');
+  const shareBox = await share.boundingBox();
+  if (!shareBox || shareBox.width < 43 || shareBox.height < 43) {
+    throw new Error(`copy control is ${shareBox?.width}x${shareBox?.height}`);
+  }
+  if ((await share.getAttribute("aria-label")) !== "Copy day as text") throw new Error("copy label changed");
+  const headLayout = await page.locator('[data-column][data-day="2026-12-05"] .col-head').evaluate((el) => {
+    const style = getComputedStyle(el);
+    const date = el.querySelector(".col-date");
+    const dateStyle = date ? getComputedStyle(date) : null;
+    return {
+      areas: style.gridTemplateAreas.replaceAll('"', ""),
+      dateSize: dateStyle?.fontSize || "",
+      dateWeight: dateStyle?.fontWeight || "",
+      wrap: dateStyle?.whiteSpace || "",
+    };
+  });
+  if (!headLayout.areas.includes("title actions") || !headLayout.areas.includes("loc loc")) {
+    throw new Error(`column header areas are ${headLayout.areas}`);
+  }
+  if (headLayout.dateSize !== "20px" || headLayout.dateWeight !== "700" || headLayout.wrap !== "nowrap") {
+    throw new Error(`date style ${JSON.stringify(headLayout)}`);
+  }
+  if (await page.locator('[data-column][data-day="ideas"] .col-loc').count()) {
+    throw new Error("Ideas column has a location row");
+  }
+  const ideasChip = await page.locator("[data-action='jump-ideas']").boundingBox();
+  if (!ideasChip || ideasChip.height < 44) throw new Error(`Ideas link is ${ideasChip?.height}px tall`);
+  const sidePad = await page.locator(".board-bar").evaluate((el) => getComputedStyle(el).paddingLeft);
+  if (sidePad !== "16px") throw new Error(`board bar padding is ${sidePad}`);
+  const scrollPad = await page.locator("[data-board-scroll]").evaluate((el) => getComputedStyle(el).scrollPaddingInline);
+  if (!String(scrollPad).includes("16px")) throw new Error(`board scroll padding is ${scrollPad}`);
   await page.getByText("Tap Arrange, then long-press a card to drag it.").waitFor();
   if (await page.locator("[data-action='move-menu'], .move-btn").count()) {
     throw new Error("board cards still have a Move button");
@@ -561,17 +605,22 @@ async function runPhone(page) {
   }
 
   await page.getByRole("button", { name: "Edit location for Sat 5 Dec" }).click();
-  await page.locator("#day-location").fill("Sample City Centre");
+  const locationNames = await page.locator("#location-form [name]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("name") || ""));
+  if (locationNames.some((name) => /name|title|address|place|location|contact/i.test(name))) {
+    throw new Error(`location fields look like contacts: ${locationNames.join(",")}`);
+  }
+  await page.locator("#db-f13").fill("Sample City Centre");
   await page.locator("#location-form button[type='submit']").click();
-  await page.locator('[data-column][data-day="2026-12-05"] .day-location').waitFor();
-  const boardLocation = (await page.locator('[data-column][data-day="2026-12-05"] .day-location').innerText()).trim();
+  const boardLoc = page.locator('[data-column][data-day="2026-12-05"] .col-loc');
+  await boardLoc.filter({ hasText: "Sample City Centre" }).waitFor();
+  const boardLocation = (await boardLoc.innerText()).trim();
   if (boardLocation !== "Sample City Centre") throw new Error(`board location is ${boardLocation}`);
-  if (await page.locator('[data-column][data-day="2026-12-06"] .day-location').count()) {
-    throw new Error("empty day location was shown on the board");
+  if ((await page.locator('[data-column][data-day="2026-12-06"] .col-loc').innerText()).trim() !== "Add location") {
+    throw new Error("empty board day should offer Add location");
   }
 
   await page.getByRole("tab", { name: "Overview" }).click();
-  const overviewLocation = (await page.locator('[data-day="2026-12-05"] .day-location').innerText()).trim();
+  const overviewLocation = (await page.locator('section[data-day="2026-12-05"] .day-location, section[data-day="2026-12-05"] .overview-loc').innerText()).trim();
   if (overviewLocation !== "Sample City Centre") throw new Error(`overview location is ${overviewLocation}`);
   if (await page.locator('[data-day="2026-12-06"] .day-location').count()) {
     throw new Error("empty day location was shown on the overview");
@@ -591,6 +640,37 @@ async function runPhone(page) {
   await page.locator('[data-day="2026-12-05"] .notes').waitFor();
   const notesSelect = await page.locator('[data-day="2026-12-05"] .notes').evaluate((el) => getComputedStyle(el).userSelect);
   if (notesSelect === "none") throw new Error("notes inside an open day are not selectable");
+  await page.locator('[data-day="2026-12-05"]').getByRole("button", { name: "Edit location" }).waitFor();
+  if ((await page.locator('[data-day="2026-12-05"] .overview-loc').innerText()).trim() !== "Sample City Centre") {
+    throw new Error("expanded location line is not tappable text");
+  }
+  const overviewCopy = await page.locator('[data-day="2026-12-05"] [data-action="copy-day"]').boundingBox();
+  if (!overviewCopy || overviewCopy.width < 43 || overviewCopy.height < 43) {
+    throw new Error("overview copy icon is not 44px");
+  }
+  await page.evaluate(() => {
+    const row = document.querySelector(".day.is-expanded .day-head-row");
+    const header = document.querySelector("header.top").getBoundingClientRect().height;
+    window.scrollBy(0, row.getBoundingClientRect().top - header + 80);
+  });
+  await page.waitForFunction(() => document.querySelector(".day.is-expanded .day-head-row")?.classList.contains("is-stuck"));
+  const stuck = await page.evaluate(() => {
+    const row = document.querySelector(".day.is-expanded .day-head-row");
+    const day = row.closest(".day");
+    const other = document.querySelector(".day:not(.is-expanded)");
+    return {
+      position: getComputedStyle(row).position,
+      top: row.getBoundingClientRect().top,
+      header: document.querySelector("header.top").getBoundingClientRect().height,
+      border: getComputedStyle(day).borderTopWidth,
+      different: getComputedStyle(day).backgroundColor !== getComputedStyle(other).backgroundColor,
+    };
+  });
+  if (stuck.position !== "sticky") throw new Error("expanded day head is not sticky");
+  if (Math.abs(stuck.top - stuck.header) > 3) throw new Error(`sticky head at ${stuck.top}, header ${stuck.header}`);
+  if (stuck.border !== "2px") throw new Error(`open day border is ${stuck.border}`);
+  if (!stuck.different) throw new Error("open day background matches the other cards");
+  await page.evaluate(() => window.scrollTo(0, 0));
 
   await page.getByRole("tab", { name: "Board" }).click();
   await page.getByRole("button", { name: "Arrange", exact: true }).click();
@@ -724,14 +804,22 @@ async function runPhone(page) {
 
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByRole("button", { name: "New trip" }).click();
-  await page.locator("#trip-name").fill("Round trip marker");
-  await page.locator("#trip-start").fill("2027-02-01");
-  await page.locator("#trip-end").fill("2027-01-01");
+  await page.locator("#db-f1").fill("Round trip marker");
+  await page.locator("#db-f2").fill("2027-02-01");
+  await page.locator("#db-f3").fill("2027-01-01");
   await page.locator("#trip-form button[type='submit']").click();
   await page.getByText("The end date is before the start date.").waitFor();
-  await page.locator("#trip-end").fill("2027-02-03");
+  await page.locator("#db-f3").fill("2027-02-03");
   await page.locator("#trip-form button[type='submit']").click();
   await page.getByRole("heading", { name: "Round trip marker" }).waitFor();
+  if ((await page.locator("[data-screen='trip']").count()) !== 1) throw new Error("new trip did not open");
+  await page.getByText("Add activities with + on each day.").waitFor();
+  await page.getByText("Nothing planned · tap + to add").first().waitFor();
+  await page.getByRole("tab", { name: "Board" }).click();
+  if ((await page.locator(".column-empty").first().innerText()).trim() !== "Nothing planned · tap + to add") {
+    throw new Error("empty board column hint is wrong");
+  }
+  await page.getByRole("tab", { name: "Overview" }).click();
 
   await page.getByRole("button", { name: "Trips" }).click();
   const [download] = await Promise.all([
@@ -759,22 +847,23 @@ async function runPhone(page) {
   await page.getByRole("button", { name: /Round trip marker/ }).waitFor();
 
   await page.getByRole("button", { name: "New trip" }).click();
-  await page.locator("#trip-name").fill("LA test");
-  await page.locator("#trip-start").fill("2027-01-14");
-  await page.locator("#trip-end").fill("2027-01-16");
+  await page.locator("#db-f1").fill("LA test");
+  await page.locator("#db-f2").fill("2027-01-14");
+  await page.locator("#db-f3").fill("2027-01-16");
   await page.locator("#trip-form button[type='submit']").click();
   await page.getByText("Thu 14 Jan").waitFor();
   await page.getByText("Sat 16 Jan").waitFor();
   await page.getByText("Day 3").waitFor();
   if (await page.getByText("Day 4").count()) throw new Error("an extra day was generated");
   await page.locator('[data-day="2027-01-16"] [data-action="add-item"]').click();
-  await page.locator("#item-title").fill("Parked later");
+  await page.locator("#db-f4").fill("Parked later");
   await page.locator("#item-form button[type='submit']").click();
   await page.getByText("Parked later").waitFor();
+  if (await page.locator(".trip-tip").count()) throw new Error("tip stayed after the first item");
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("button", { name: "Edit trip" }).click();
-  await page.locator("#trip-name").fill("LA test renamed");
-  await page.locator("#trip-end").fill("2027-01-14");
+  await page.locator("#db-f1").fill("LA test renamed");
+  await page.locator("#db-f3").fill("2027-01-14");
   await page.locator("#trip-form button[type='submit']").click();
   await page.getByRole("heading", { name: "LA test renamed" }).waitFor();
   await page.locator('[data-day="ideas"]').getByText("Parked later").waitFor();
@@ -786,7 +875,7 @@ async function runPhone(page) {
 
   await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
   await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
-  await page.locator("#item-title").fill("Offline note");
+  await page.locator("#db-f4").fill("Offline note");
   await page.locator("#item-form button[type='submit']").click();
   await page.getByText("Offline note").waitFor();
   await page.context().setOffline(true);
@@ -810,7 +899,7 @@ async function runPhone(page) {
 async function runTablet(page) {
   await waitForApp(page);
   await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
-  await page.locator('[data-today="1"] .day-toggle').click();
+  await page.locator('section[data-day="2026-12-06"] .day-toggle').click();
   await page.getByText("5 Gallery Lane, Sample City").waitFor();
   await page.screenshot({ path: "/tmp/daybook-ipad-overview.png" });
   await page.getByRole("tab", { name: "Board" }).click();
