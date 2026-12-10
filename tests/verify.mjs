@@ -426,7 +426,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.6.0") throw new Error(`version label is ${version}`);
+  if (version !== "v0.6.1") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -483,30 +483,50 @@ async function runPhone(page) {
   }
 
   await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
-  const fieldNames = await page.locator("#item-form [name]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("name") || ""));
-  if (fieldNames.some((name) => /name|title|address|place|location|contact/i.test(name))) {
-    throw new Error(`item fields look like contacts: ${fieldNames.join(",")}`);
+  const sheetShape = await page.locator("[data-sheet='item']").evaluate((root) => {
+    const names = [...root.querySelectorAll("[name], [id], [data-field]")].map((node) => `${node.getAttribute("name") || ""} ${node.id || ""} ${node.dataset.field || ""}`);
+    const labels = [...root.querySelectorAll(".field-label")].map((node) => node.innerText.replace(/\u200d/g, "").trim());
+    const textInputs = root.querySelectorAll('input[type="text"], input:not([type]), textarea').length;
+    const editable = root.querySelectorAll("[contenteditable]").length;
+    return {
+      form: Boolean(root.closest(".sheet")?.querySelector("form")),
+      labelTag: root.querySelectorAll("label.field").length,
+      names,
+      labels,
+      textInputs,
+      editable,
+    };
+  });
+  if (sheetShape.form || sheetShape.labelTag || sheetShape.textInputs) {
+    throw new Error(`item sheet still looks like a contact form: ${JSON.stringify(sheetShape)}`);
   }
-  await page.locator("#item-form button[type='submit']").click();
-  if ((await page.locator("#item-form").count()) === 0) throw new Error("empty item was saved");
-  await page.locator("#db-f4").fill("Sentinel <walk>");
-  await page.locator("#db-f5").fill("16:00");
-  await page.locator("#db-f8").fill("Example Park");
-  await page.locator("#db-f12").fill("Bring water");
-  await page.locator("#db-f11").fill("DEMO-ADD");
-  await page.locator("#db-f10").fill("javascript:alert(1)");
-  await page.locator("#item-form button[type='submit']").click();
+  if (sheetShape.editable < 5) throw new Error("item text fields are not contenteditable");
+  if (sheetShape.names.some((name) => /name|title|address|place|location|contact|city|phone|email/i.test(name))) {
+    throw new Error(`item fields look like contacts: ${sheetShape.names.join(",")}`);
+  }
+  if (!sheetShape.labels.includes("Title") || !sheetShape.labels.includes("Place") || !sheetShape.labels.includes("Address")) {
+    throw new Error(`visible labels changed: ${sheetShape.labels.join("|")}`);
+  }
+  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  if ((await page.locator("[data-sheet='item']").count()) === 0) throw new Error("empty item was saved");
+  await page.locator("#q4t").fill("Sentinel <walk>");
+  await page.locator("#q4a").fill("16:00");
+  await page.locator("#q4p").fill("Example Park");
+  await page.locator("#q4o").fill("Bring water");
+  await page.locator("#q4k").fill("DEMO-ADD");
+  await page.locator("#q4m").fill("javascript:alert(1)");
+  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
   await page.getByText("Map link needs to be a web address.").waitFor();
-  await page.locator("#db-f10").fill("");
-  await page.locator("#item-form button[type='submit']").click();
+  await page.locator("#q4m").fill("");
+  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
   const detail = page.locator(".detail", { hasText: "Sentinel <walk>" });
   await detail.waitFor();
   const detailHtml = await detail.locator("h3").innerHTML();
   if (detailHtml.includes("<walk>") || detailHtml.includes("<b")) throw new Error(`title was parsed as HTML: ${detailHtml}`);
   await detail.getByText("Bring water").waitFor();
   await detail.getByRole("button", { name: "Edit" }).click();
-  await page.locator("#db-f4").fill("Sentinel walk edited");
-  await page.locator("#item-form button[type='submit']").click();
+  await page.locator("#q4t").fill("Sentinel walk edited");
+  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
   await page.getByText("Sentinel walk edited").waitFor();
   await page.locator(".detail", { hasText: "Sentinel walk edited" }).getByRole("button", { name: "Edit" }).click();
   await page.getByRole("button", { name: "Delete item" }).click();
@@ -605,12 +625,20 @@ async function runPhone(page) {
   }
 
   await page.getByRole("button", { name: "Edit location for Sat 5 Dec" }).click();
-  const locationNames = await page.locator("#location-form [name]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("name") || ""));
-  if (locationNames.some((name) => /name|title|address|place|location|contact/i.test(name))) {
-    throw new Error(`location fields look like contacts: ${locationNames.join(",")}`);
+  const locationShape = await page.locator("[data-sheet='location']").evaluate((root) => ({
+    form: Boolean(root.closest(".sheet")?.querySelector("form")),
+    textInputs: root.querySelectorAll('input[type="text"], input:not([type]), textarea').length,
+    editable: root.querySelector("[contenteditable]")?.getAttribute("contenteditable") || "",
+    label: (root.querySelector(".field-label")?.innerText || "").replace(/\u200d/g, "").trim(),
+    hint: root.querySelector("[data-hint]")?.dataset.hint || "",
+  }));
+  if (locationShape.form || locationShape.textInputs || locationShape.label !== "Location") {
+    throw new Error(`location sheet still looks like a contact form: ${JSON.stringify(locationShape)}`);
   }
-  await page.locator("#db-f13").fill("Sample City Centre");
-  await page.locator("#location-form button[type='submit']").click();
+  if (!/plaintext-only|true/.test(locationShape.editable)) throw new Error("day place is not contenteditable");
+  if (/city|name|address|place|contact/i.test(locationShape.hint)) throw new Error(`hint looks like a contact: ${locationShape.hint}`);
+  await page.locator("#q8w").fill("Sample City Centre");
+  await page.locator("[data-sheet='location'] [data-action='save-location']").click();
   const boardLoc = page.locator('[data-column][data-day="2026-12-05"] .col-loc');
   await boardLoc.filter({ hasText: "Sample City Centre" }).waitFor();
   const boardLocation = (await boardLoc.innerText()).trim();
@@ -634,6 +662,7 @@ async function runPhone(page) {
   if (!selectionCss.includes("-webkit-user-select: none") || !selectionCss.includes("-webkit-touch-callout: none")) {
     throw new Error("overview rows are missing the iOS selection lock");
   }
+  if (!selectionCss.includes("position: -webkit-sticky")) throw new Error("sticky head is missing the WebKit prefix");
   if (await page.locator('section[data-day="2026-12-05"]').getAttribute("data-expanded") !== "1") {
     await page.locator('section[data-day="2026-12-05"] .day-toggle').click();
   }
@@ -804,13 +833,13 @@ async function runPhone(page) {
 
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByRole("button", { name: "New trip" }).click();
-  await page.locator("#db-f1").fill("Round trip marker");
-  await page.locator("#db-f2").fill("2027-02-01");
-  await page.locator("#db-f3").fill("2027-01-01");
-  await page.locator("#trip-form button[type='submit']").click();
+  await page.locator("#q7n").fill("Round trip marker");
+  await page.locator("#q7s").fill("2027-02-01");
+  await page.locator("#q7e").fill("2027-01-01");
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
   await page.getByText("The end date is before the start date.").waitFor();
-  await page.locator("#db-f3").fill("2027-02-03");
-  await page.locator("#trip-form button[type='submit']").click();
+  await page.locator("#q7e").fill("2027-02-03");
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
   await page.getByRole("heading", { name: "Round trip marker" }).waitFor();
   if ((await page.locator("[data-screen='trip']").count()) !== 1) throw new Error("new trip did not open");
   await page.getByText("Add activities with + on each day.").waitFor();
@@ -847,24 +876,25 @@ async function runPhone(page) {
   await page.getByRole("button", { name: /Round trip marker/ }).waitFor();
 
   await page.getByRole("button", { name: "New trip" }).click();
-  await page.locator("#db-f1").fill("LA test");
-  await page.locator("#db-f2").fill("2027-01-14");
-  await page.locator("#db-f3").fill("2027-01-16");
-  await page.locator("#trip-form button[type='submit']").click();
+  await page.locator("#q7n").fill("LA test");
+  await page.locator("#q7s").fill("2027-01-14");
+  await page.locator("#q7e").fill("2027-01-16");
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
   await page.getByText("Thu 14 Jan").waitFor();
   await page.getByText("Sat 16 Jan").waitFor();
   await page.getByText("Day 3").waitFor();
   if (await page.getByText("Day 4").count()) throw new Error("an extra day was generated");
   await page.locator('[data-day="2027-01-16"] [data-action="add-item"]').click();
-  await page.locator("#db-f4").fill("Parked later");
-  await page.locator("#item-form button[type='submit']").click();
+  await page.locator("#q4t").fill("Parked later");
+  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator("[data-sheet='item']").waitFor({ state: "detached" });
   await page.getByText("Parked later").waitFor();
   if (await page.locator(".trip-tip").count()) throw new Error("tip stayed after the first item");
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("button", { name: "Edit trip" }).click();
-  await page.locator("#db-f1").fill("LA test renamed");
-  await page.locator("#db-f3").fill("2027-01-14");
-  await page.locator("#trip-form button[type='submit']").click();
+  await page.locator("#q7n").fill("LA test renamed");
+  await page.locator("#q7e").fill("2027-01-14");
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
   await page.getByRole("heading", { name: "LA test renamed" }).waitFor();
   await page.locator('[data-day="ideas"]').getByText("Parked later").waitFor();
   if (await page.locator('[data-day="2027-01-16"]').count()) throw new Error("shrunk day is still shown");
@@ -875,8 +905,9 @@ async function runPhone(page) {
 
   await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
   await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
-  await page.locator("#db-f4").fill("Offline note");
-  await page.locator("#item-form button[type='submit']").click();
+  await page.locator("#q4t").fill("Offline note");
+  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator("[data-sheet='item']").waitFor({ state: "detached" });
   await page.getByText("Offline note").waitFor();
   await page.context().setOffline(true);
   await page.reload();
@@ -894,6 +925,119 @@ async function runPhone(page) {
   await page.reload();
   await page.getByText("Sample trip (example data)").waitFor();
   await page.context().setOffline(false);
+
+  await page.getByRole("button", { name: "New trip" }).click();
+  for (const width of [430, 390, 375]) {
+    await page.setViewportSize({ width, height: 932 });
+    for (const scale of [1, 1.2, 1.35]) {
+      await page.evaluate((zoom) => {
+        document.documentElement.style.fontSize = `${zoom * 100}%`;
+        document.documentElement.style.zoom = String(zoom);
+      }, scale);
+      const fit = await page.evaluate(() => {
+        const sheet = document.querySelector(".sheet").getBoundingClientRect();
+        const ends = document.querySelector("#q7e").getBoundingClientRect();
+        const starts = document.querySelector("#q7s").getBoundingClientRect();
+        return { endsRight: ends.right, startsRight: starts.right, sheetRight: sheet.right, sheetLeft: sheet.left };
+      });
+      if (fit.endsRight > fit.sheetRight + 1 || fit.startsRight > fit.sheetRight + 1 || fit.startsRight < fit.sheetLeft - 1) {
+        throw new Error(`date fields overflow at ${width}px scale ${scale}: ${JSON.stringify(fit)}`);
+      }
+    }
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = ""; document.documentElement.style.zoom = ""; });
+  await page.locator("#q7n").fill("Today header");
+  await page.locator("#q7s").fill("2026-12-10");
+  await page.locator("#q7e").fill("2026-12-12");
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
+  await page.getByRole("heading", { name: "Today header" }).waitFor();
+  await page.getByRole("tab", { name: "Board" }).click();
+  await page.locator('[data-column][data-today="1"]').waitFor();
+  for (const width of [430, 390, 375]) {
+    await page.setViewportSize({ width, height: 932 });
+    for (const scale of [1, 1.2, 1.35]) {
+      await page.evaluate((zoom) => { document.documentElement.style.zoom = String(zoom); }, scale);
+      const headerFit = await page.evaluate(() => {
+        const col = document.querySelector('[data-column][data-today="1"]');
+        const date = col.querySelector(".col-date");
+        const num = col.querySelector(".col-num");
+        const actions = col.querySelector(".col-actions");
+        const d = date.getBoundingClientRect();
+        const n = num.getBoundingClientRect();
+        const a = actions.getBoundingClientRect();
+        const hits = (r) => r.right > a.left + 0.5 && r.bottom > a.top + 0.5 && r.top < a.bottom - 0.5;
+        return {
+          dateHit: hits(d),
+          numHit: hits(n),
+          nowrap: getComputedStyle(date).whiteSpace,
+          dateH: d.height,
+          text: `${date.textContent} / ${num.textContent.trim()}`,
+        };
+      });
+      if (headerFit.dateHit || headerFit.numHit || headerFit.nowrap !== "nowrap" || headerFit.dateH > 56) {
+        throw new Error(`header overlap at ${width}px zoom ${scale}: ${JSON.stringify(headerFit)}`);
+      }
+    }
+  }
+  await page.evaluate(() => { document.documentElement.style.zoom = ""; document.documentElement.style.fontSize = ""; });
+  await page.setViewportSize({ width: 430, height: 932 });
+  const columnTint = await page.evaluate(() => {
+    const today = document.querySelector('[data-column][data-today="1"]');
+    const other = document.querySelector('[data-column][data-today="0"]:not(.is-ideas)');
+    return {
+      today: getComputedStyle(today).backgroundColor,
+      other: getComputedStyle(other).backgroundColor,
+    };
+  });
+  if (columnTint.today !== columnTint.other) throw new Error(`today column is tinted: ${columnTint.today} vs ${columnTint.other}`);
+  await page.getByRole("tab", { name: "Overview" }).click();
+  const todayCard = page.locator('section.day[data-today="1"]');
+  const otherCard = page.locator('section.day[data-today="0"]').first();
+  const closed = await page.evaluate(() => {
+    const today = document.querySelector('section.day[data-today="1"]');
+    const other = document.querySelector('section.day[data-today="0"]:not(.is-ideas)');
+    const columnToday = document.querySelector('[data-column][data-today="1"]');
+    const columnOther = document.querySelector('[data-column][data-today="0"]:not(.is-ideas)');
+    return {
+      today: getComputedStyle(today).backgroundColor,
+      other: getComputedStyle(other).backgroundColor,
+      shadow: getComputedStyle(today).boxShadow,
+      columnToday: columnToday ? getComputedStyle(columnToday).backgroundColor : "",
+      columnOther: columnOther ? getComputedStyle(columnOther).backgroundColor : "",
+    };
+  });
+  if (closed.today !== closed.other) throw new Error(`today card is tinted: ${closed.today} vs ${closed.other}`);
+  if (!closed.shadow || closed.shadow === "none") throw new Error("today card is missing the side bar");
+  if (closed.columnToday && closed.columnToday !== closed.columnOther) {
+    throw new Error(`today column is tinted: ${closed.columnToday} vs ${closed.columnOther}`);
+  }
+  await otherCard.locator(".day-toggle").click();
+  const opened = await page.evaluate(() => {
+    const today = document.querySelector('section.day[data-today="1"]');
+    const other = document.querySelector("section.day.is-expanded");
+    return {
+      today: getComputedStyle(today).backgroundColor,
+      opened: getComputedStyle(other).backgroundColor,
+      border: getComputedStyle(other).borderTopWidth,
+    };
+  });
+  if (opened.opened === opened.today) throw new Error("opened day is not distinct from today");
+  if (opened.border !== "2px") throw new Error(`opened border is ${opened.border}`);
+  await todayCard.locator(".day-toggle").click();
+  const both = await page.evaluate(() => {
+    const today = document.querySelector('section.day.is-today.is-expanded');
+    return {
+      bg: getComputedStyle(today).backgroundColor,
+      border: getComputedStyle(today).borderTopWidth,
+      shadow: getComputedStyle(today).boxShadow,
+      pill: Boolean(today.querySelector(".today-pill")),
+    };
+  });
+  if (both.bg !== opened.opened || both.border !== "2px" || !both.shadow || both.shadow === "none" || !both.pill) {
+    throw new Error(`today+open styling is wrong: ${JSON.stringify(both)}`);
+  }
+  await page.getByRole("button", { name: "Trips" }).click();
+  await page.getByRole("heading", { name: "Trips" }).waitFor();
 }
 
 async function runTablet(page) {

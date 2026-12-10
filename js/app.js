@@ -125,18 +125,20 @@ function wire() {
     if (!el || el.disabled) return;
     handleAction(el.dataset.action, el);
   });
-  document.addEventListener("submit", (event) => {
-    const form = event.target;
-    if (!(form instanceof HTMLFormElement)) return;
-    const formId = form.getAttribute("id");
-    if (formId !== "trip-form" && formId !== "item-form" && formId !== "location-form") return;
-    event.preventDefault();
-    if (formId === "trip-form") saveTrip(form);
-    else if (formId === "location-form") saveDayLocation(form);
-    else saveItem(form);
-  });
+  document.addEventListener("beforeinput", onSheetBeforeInput);
+  document.addEventListener("paste", onSheetPaste);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !event.defaultPrevented) closeSheet();
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      closeSheet();
+      return;
+    }
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    if (target.type !== "date" && target.type !== "time") return;
+    if (!target.closest("#sheet-root .sheet-form")) return;
+    event.preventDefault();
+    saveOpenSheet();
   });
   document.getElementById("import-file").addEventListener("change", onImportFile);
   window.addEventListener("online", setOnlineState);
@@ -390,6 +392,11 @@ async function handleAction(action, el) {
       break;
     case "edit-day-location":
       if (trip && isDate(el.dataset.day)) openLocationForm(trip, el.dataset.day);
+      break;
+    case "save-trip":
+    case "save-item":
+    case "save-location":
+      await saveOpenSheet();
       break;
     case "clear-day-location":
       if (trip && isDate(el.dataset.day)) await commitDayLocation(trip, el.dataset.day, "");
@@ -758,11 +765,115 @@ function cardHtml(item) {
   return `<article class="card${updated}" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false">${tag}<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button></article>`;
 }
 
+const CONTACT_WORDS = new Set([
+  "name", "names", "address", "addresses", "location", "locations", "place", "places",
+  "city", "phone", "email", "contact", "contacts", "title", "street", "country", "postal", "zip",
+]);
+
+function shieldText(text) {
+  return String(text).split(/(\s+)/).map((part) => {
+    if (!CONTACT_WORDS.has(part.toLowerCase())) return escapeHtml(part);
+    return part.split("").map((ch) => `<span>${escapeHtml(ch)}</span>`).join("\u200d");
+  }).join("");
+}
+
+let editableKind = "";
+
+function plainEditableKind() {
+  if (!editableKind) {
+    const probe = document.createElement("div");
+    probe.contentEditable = "plaintext-only";
+    editableKind = probe.contentEditable === "plaintext-only" ? "plaintext-only" : "true";
+  }
+  return editableKind;
+}
+
+function textField(token, value, max, options = {}) {
+  const note = Boolean(options.note);
+  const cap = options.cap || "sentences";
+  const spell = options.spell !== false;
+  const hint = options.hint ? ` data-hint="${escapeHtml(options.hint)}"` : "";
+  return `<div id="${token}" class="${note ? "text-note" : "text-line"}" contenteditable="${plainEditableKind()}" data-field="${token}" data-max="${max}" enterkeyhint="${note ? "enter" : "done"}" autocapitalize="${cap}" autocorrect="on" spellcheck="${spell ? "true" : "false"}" autocomplete="off"${hint}>${escapeHtml(value || "")}</div>`;
+}
+
+function labeled(label, control) {
+  return `<div class="field"><div class="field-label">${shieldText(label)}</div>${control}</div>`;
+}
+
+function nativeField(token, label, type, value, extra = "") {
+  return labeled(label, `<input id="${token}" data-field="${token}" type="${type}" autocomplete="off"${extra ? ` ${extra}` : ""} value="${escapeHtml(value || "")}">`);
+}
+
+function readControl(el) {
+  if (!el) return "";
+  if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return el.value;
+  let text = el.innerText || "";
+  text = text.replace(/\u00a0/g, " ");
+  if (el.classList.contains("text-line")) text = text.replace(/[\r\n]+/g, " ");
+  return text;
+}
+
+function controlValue(token) {
+  return readControl(document.querySelector(`#sheet-root [data-field="${token}"]`));
+}
+
+function sheetRecord() {
+  return document.querySelector("#sheet-root .sheet-form")?.dataset.record || "";
+}
+
+let savingSheet = false;
+
+async function saveOpenSheet() {
+  if (savingSheet) return;
+  const kind = document.querySelector("#sheet-root .sheet-form")?.dataset.sheet;
+  if (!kind) return;
+  savingSheet = true;
+  try {
+    if (kind === "trip") await saveTrip();
+    else if (kind === "item") await saveItem();
+    else if (kind === "location") await saveDayLocation();
+  } finally {
+    savingSheet = false;
+  }
+}
+
+function onSheetBeforeInput(event) {
+  const el = event.target?.closest?.("[contenteditable]");
+  if (!el || !el.closest("#sheet-root")) return;
+  if (el.classList.contains("text-line") && (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak")) {
+    event.preventDefault();
+    saveOpenSheet();
+    return;
+  }
+  if (event.inputType === "insertFromPaste" || !event.inputType?.startsWith("insert")) return;
+  const max = Number(el.dataset.max) || 0;
+  const extra = event.data ? event.data.length : 0;
+  if (max && extra && readControl(el).length + extra > max) event.preventDefault();
+}
+
+function onSheetPaste(event) {
+  const el = event.target?.closest?.("[contenteditable]");
+  if (!el || !el.closest("#sheet-root")) return;
+  event.preventDefault();
+  let text = event.clipboardData?.getData("text/plain") ?? "";
+  if (el.classList.contains("text-line")) text = text.replace(/[\r\n]+/g, " ");
+  const max = Number(el.dataset.max) || 0;
+  if (max) {
+    const room = max - readControl(el).length;
+    if (room <= 0) return;
+    text = text.slice(0, room);
+  }
+  if (!text) return;
+  if (!document.execCommand("insertText", false, text)) {
+    el.textContent = `${readControl(el)}${text}`;
+  }
+}
+
 function openSheet(html, focusSelector) {
   document.body.classList.add("sheet-open");
   const root = document.getElementById("sheet-root");
   root.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="sheet-handle" aria-hidden="true"></div>${html}</div>`;
-  const focus = root.querySelector(focusSelector || "input, textarea, select, button");
+  const focus = root.querySelector(focusSelector || "[contenteditable], input, select, button");
   focus?.focus();
 }
 
@@ -775,7 +886,8 @@ function closeSheet() {
 function openTripForm(trip) {
   const start = trip?.startDate || todayISO();
   const end = trip?.endDate || start;
-  openSheet(`<h2 id="sheet-title">${trip ? "Edit trip" : "New trip"}</h2><form id="trip-form" autocomplete="off"><input type="hidden" name="recordId" value="${trip ? escapeHtml(trip.id) : ""}"><label class="field">Name<input id="db-f1" name="db-f1" required maxlength="140" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" value="${trip ? escapeHtml(trip.name) : ""}"></label><div class="time-row"><label class="field">Starts<input id="db-f2" name="db-f2" type="date" required autocomplete="off" value="${escapeHtml(start)}"></label><label class="field">Ends<input id="db-f3" name="db-f3" type="date" required autocomplete="off" value="${escapeHtml(end)}"></label></div><button type="submit" class="btn btn-primary btn-block">Save trip</button></form><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#db-f1");
+  const record = trip ? escapeHtml(trip.id) : "";
+  openSheet(`<h2 id="sheet-title">${trip ? "Edit trip" : "New trip"}</h2><div class="sheet-form" data-sheet="trip" data-record="${record}">${labeled("Name", textField("q7n", trip?.name || "", 140))}<div class="time-row">${nativeField("q7s", "Starts", "date", start)}${nativeField("q7e", "Ends", "date", end)}</div><button type="button" class="btn btn-primary btn-block" data-action="save-trip">Save trip</button></div><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q7n");
 }
 
 function openItemForm(trip, item, presetDay) {
@@ -788,30 +900,30 @@ function openItemForm(trip, item, presetDay) {
     .join("");
   const categories = CATEGORIES.map((category) => {
     const checked = (item?.category || "activity") === category.id ? " checked" : "";
-    return `<label class="cat-option" data-cat="${category.id}"><input type="radio" name="category" value="${category.id}"${checked}><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span>${category.label}</span></label>`;
+    return `<label class="cat-option" data-cat="${category.id}"><input type="radio" name="q4c" value="${category.id}"${checked}><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span>${category.label}</span></label>`;
   }).join("");
   const remove = item
     ? `<button type="button" class="btn btn-danger btn-block" data-action="ask-delete-item" data-item-id="${escapeHtml(item.id)}">Delete item</button>`
     : "";
-  openSheet(`<h2 id="sheet-title">${item ? "Edit item" : "Add item"}</h2><form id="item-form" autocomplete="off"><input type="hidden" name="recordId" value="${item ? escapeHtml(item.id) : ""}"><label class="field">Title<input id="db-f4" name="db-f4" required maxlength="140" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" value="${item ? escapeHtml(item.title) : ""}"></label><div class="time-row"><label class="field">Start<input id="db-f5" name="db-f5" type="time" step="60" autocomplete="off" value="${item ? escapeHtml(item.time) : ""}"></label><label class="field">End<input id="db-f6" name="db-f6" type="time" step="60" autocomplete="off" value="${item ? escapeHtml(item.endTime) : ""}"></label></div><fieldset class="field"><legend>Category</legend><div class="cat-pick">${categories}</div></fieldset><label class="field">Day<select id="db-f7" name="db-f7" autocomplete="off">${options}</select></label><label class="field">Place<input id="db-f8" name="db-f8" maxlength="200" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${item ? escapeHtml(item.place) : ""}"></label><label class="field">Address<input id="db-f9" name="db-f9" maxlength="300" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${item ? escapeHtml(item.address) : ""}"></label><label class="field">Map link<input id="db-f10" name="db-f10" inputmode="url" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="https://" value="${item ? escapeHtml(item.mapLink) : ""}"></label><label class="field">Booking ref<input id="db-f11" name="db-f11" maxlength="80" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" value="${item ? escapeHtml(item.bookingRef) : ""}"></label><label class="field">Notes<textarea id="db-f12" name="db-f12" maxlength="2000" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="true">${item ? escapeHtml(item.notes) : ""}</textarea></label><button type="submit" class="btn btn-primary btn-block">Save item</button></form>${remove}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#db-f4");
+  const record = item ? escapeHtml(item.id) : "";
+  openSheet(`<h2 id="sheet-title">${item ? "Edit item" : "Add item"}</h2><div class="sheet-form" data-sheet="item" data-record="${record}">${labeled("Title", textField("q4t", item?.title || "", 140))}<div class="time-row">${nativeField("q4a", "Start", "time", item?.time || "", 'step="60"')}${nativeField("q4b", "End", "time", item?.endTime || "", 'step="60"')}</div><fieldset class="field"><legend>Category</legend><div class="cat-pick">${categories}</div></fieldset>${labeled("Day", `<select id="q4d" data-field="q4d" autocomplete="off">${options}</select>`)}${labeled("Place", textField("q4p", item?.place || "", 200, { cap: "off", spell: false }))}${labeled("Address", textField("q4r", item?.address || "", 300, { cap: "off", spell: false }))}${labeled("Map link", textField("q4m", item?.mapLink || "", 2000, { cap: "off", spell: false, hint: "https://" }))}${labeled("Booking ref", textField("q4k", item?.bookingRef || "", 80, { cap: "characters", spell: false }))}${labeled("Notes", textField("q4o", item?.notes || "", 2000, { note: true }))}<button type="button" class="btn btn-primary btn-block" data-action="save-item">Save item</button></div>${remove}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q4t");
 }
 
 function openLocationForm(trip, day) {
   const current = String(trip.dayLocations?.[day] || "");
   const label = `${formatDayHeading(day)} · Day ${dayNumber(trip.startDate, day)}`;
   const clear = current
-    ? `<button type="button" class="btn btn-block" data-action="clear-day-location" data-day="${escapeHtml(day)}">Clear location</button>`
+    ? `<button type="button" class="btn btn-block" data-action="clear-day-location" data-day="${escapeHtml(day)}">${shieldText("Clear location")}</button>`
     : "";
-  openSheet(`<h2 id="sheet-title">Day location</h2><p>${escapeHtml(label)}</p><form id="location-form" autocomplete="off"><input type="hidden" name="db-day" value="${escapeHtml(day)}"><label class="field">Location<input id="db-f13" name="db-f13" maxlength="80" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" placeholder="City, hotel, neighbourhood" value="${escapeHtml(current)}"></label><button type="submit" class="btn btn-primary btn-block">Save location</button></form>${clear}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#db-f13");
+  openSheet(`<h2 id="sheet-title">${shieldText("Day location")}</h2><p>${escapeHtml(label)}</p><div class="sheet-form" data-sheet="location" data-record="${escapeHtml(day)}">${labeled("Location", textField("q8w", current, 80, { hint: "Hotel, neighbourhood, or area" }))}<button type="button" class="btn btn-primary btn-block" data-action="save-location">${shieldText("Save location")}</button></div>${clear}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q8w");
 }
 
-async function saveDayLocation(form) {
+async function saveDayLocation() {
   const trip = currentTrip();
   if (!trip) return;
-  const data = new FormData(form);
-  const day = String(data.get("db-day") || "");
+  const day = sheetRecord();
   if (!isDate(day)) return;
-  await commitDayLocation(trip, day, String(data.get("db-f13") || ""));
+  await commitDayLocation(trip, day, controlValue("q8w"));
 }
 
 async function commitDayLocation(trip, day, text) {
@@ -914,11 +1026,10 @@ function confirmDeleteItem(id) {
   openSheet(`<h2 id="sheet-title">Delete this item?</h2><p>${escapeHtml(item.title)}</p><button type="button" class="btn btn-danger btn-block" data-action="confirm-delete-item" data-item-id="${escapeHtml(id)}">Delete item</button><button type="button" class="btn btn-primary btn-block" data-action="close-sheet">Keep item</button>`, "[data-action='close-sheet']");
 }
 
-async function saveTrip(form) {
-  const data = new FormData(form);
-  const name = String(data.get("db-f1") || "").trim();
-  const startDate = String(data.get("db-f2") || "");
-  const endDate = String(data.get("db-f3") || "");
+async function saveTrip() {
+  const name = controlValue("q7n").trim();
+  const startDate = controlValue("q7s");
+  const endDate = controlValue("q7e");
   if (!name) {
     toast("Add a trip name.");
     return;
@@ -940,7 +1051,7 @@ async function saveTrip(form) {
     toast(`Trips can be up to ${MAX_TRIP_DAYS} days. Split a longer journey.`);
     return;
   }
-  const id = String(data.get("recordId") || "");
+  const id = sheetRecord();
   const creating = !id;
   let trip = state.trips.find((entry) => entry.id === id);
   if (!trip) {
@@ -985,34 +1096,34 @@ function parkItemsOutsideTrip(trip) {
   return moved;
 }
 
-async function saveItem(form) {
+async function saveItem() {
   const trip = currentTrip();
   if (!trip) return;
-  const data = new FormData(form);
-  const title = String(data.get("db-f4") || "").trim();
+  const title = controlValue("q4t").trim();
   if (!title) {
     toast("Add a title.");
     return;
   }
-  const mapRaw = String(data.get("db-f10") || "").trim();
+  const mapRaw = controlValue("q4m").trim();
   const mapLink = sanitizeUrl(mapRaw);
   if (mapRaw && !mapLink) {
     toast("Map link needs to be a web address.");
     return;
   }
+  const picked = document.querySelector('#sheet-root input[name="q4c"]:checked')?.value;
   const fields = {
     title,
-    time: normalizeTime(data.get("db-f5")),
-    endTime: normalizeTime(data.get("db-f6")),
-    category: CATEGORIES.some((category) => category.id === data.get("category")) ? String(data.get("category")) : "note",
-    place: String(data.get("db-f8") || "").trim(),
-    address: String(data.get("db-f9") || "").trim(),
+    time: normalizeTime(controlValue("q4a")),
+    endTime: normalizeTime(controlValue("q4b")),
+    category: CATEGORIES.some((category) => category.id === picked) ? String(picked) : "note",
+    place: controlValue("q4p").trim(),
+    address: controlValue("q4r").trim(),
     mapLink,
-    bookingRef: String(data.get("db-f11") || "").trim(),
-    notes: String(data.get("db-f12") || "").trim(),
-    day: String(data.get("db-f7") || "") || null,
+    bookingRef: controlValue("q4k").trim(),
+    notes: controlValue("q4o").trim(),
+    day: controlValue("q4d") || null,
   };
-  const id = String(data.get("recordId") || "");
+  const id = sheetRecord();
   if (!id) {
     const item = {
       id: uid(),

@@ -16,9 +16,9 @@ Open `http://127.0.0.1:8080` on the phone, or host the folder on GitHub Pages. A
 
 On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the icon is the pine notebook, and the app opens full screen. The same files work on iPad.
 
-The add-item and day-place sheets use `autocomplete="off"` plus field `name` and `id` values like `db-f4`, so they do not look like contact fields (`name`, `title`, `address`, `place`, `location`). Visible labels are unchanged. iOS still reads those labels, so the Contacts bar above the keyboard may remain. This is the approach to retry on a phone.
+Text fields (trip name, item title, place, address, map link, booking ref, notes, day place) are `contenteditable="plaintext-only"` blocks, not `<input>` or `<textarea>`. iOS Safari attaches AutoFill Contact and contact QuickType to real text inputs, and it ignores `autocomplete="off"` when the label says Name, Place, Address, or Location. Renaming those inputs to `db-f1` in v0.6.0 did not stop it. There is no `<form>`, labels are plain text (contact words are split with a zero-width joiner so they still read as Name or Location), and the fields have no `name` attribute. Return on a single-line field still saves. Dates and times stay native inputs. The keyboard's previous / next / done bar cannot be removed. Dictionary suggestions can still appear. This has not been confirmed on Denn's iPhone yet: if AutoFill Contact is still there, the next step is a different control, not another `autocomplete` value.
 
-The header shows `v0.6.0` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.6.1` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -28,7 +28,7 @@ The trip named **Sample trip (example data)** is fake. It is there so the screen
 
 ### Overview and board
 
-Overview is the default. A row looks like `Sat 19 Dec` with `Day 1` beside it, and lists each item as a time and a title. The time column stays reserved when an item has no time, so the titles line up. If that day has a place, it sits on the next line in grey. Open the day and tap that line, or Edit location, to change it. Tap the date to open the notes, booking ref, and map buttons. Tap the date again to close it. The open day has a green edge and a slightly different card colour, and its heading sticks under the app header while you scroll. While a trip is in progress, today is highlighted and scrolled into view. A long-press on a day or an item row does not select the text. Notes inside an open day still do.
+Overview is the default. A row looks like `Sat 19 Dec` with `Day 1` beside it, and lists each item as a time and a title. The time column stays reserved when an item has no time, so the titles line up. If that day has a place, it sits on the next line in grey. Open the day and tap that line, or Edit location, to change it. Tap the date to open the notes, booking ref, and map buttons. Tap the date again to close it. The open day has a green edge and a slightly different card colour, and its heading sticks under the app header while you scroll. Today keeps the Today pill and a bar along the left, on the usual card colour. An open day that is also today has both. While a trip is in progress, today is scrolled into view. A long-press on a day or an item row does not select the text. Notes inside an open day still do.
 
 Board is one column per day, plus **Ideas / Parking lot** for items with no day. The board starts locked, so a long-press or a sideways swipe does not pick up a card. A tap still opens the item. The hint says `Tap Arrange, then long-press a card to drag it.`
 
@@ -157,7 +157,7 @@ The home-screen icon is a separate app with its own storage. iOS often opens the
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.6.0`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.6.1`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 

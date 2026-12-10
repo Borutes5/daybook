@@ -411,7 +411,6 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 }
 
 .day.is-today {
-  background: var(--today);
   box-shadow: inset 4px 0 0 var(--accent);
 }
 
@@ -490,6 +489,7 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 }
 
 .day.is-expanded .day-head-row {
+  position: -webkit-sticky;
   position: sticky;
   top: var(--app-header-h);
   z-index: 4;
@@ -726,10 +726,14 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 .col-title-btn {
   grid-area: title;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  align-content: center;
+  gap: 0 8px;
   min-width: 0;
+  max-width: 100%;
   min-height: 48px;
+  overflow: hidden;
   text-align: left;
   padding: 0;
 }
@@ -737,18 +741,26 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 .col-date {
   display: block;
   margin: 0;
+  max-width: 100%;
+  min-width: 0;
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.02em;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .col-num {
   display: block;
   margin: 0;
+  max-width: 100%;
+  min-width: 0;
   color: var(--muted);
   font-size: 15px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .col-actions { grid-area: actions; display: flex; align-items: center; }
@@ -947,8 +959,11 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   font-weight: 600;
 }
 
-.field input, .field textarea, .field select {
+.field input, .field textarea, .field select, .field .text-line, .field .text-note {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   min-height: var(--tap);
   padding: 12px;
   border-radius: 12px;
@@ -957,13 +972,63 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   color: var(--ink);
   font-size: 17px;
   font-weight: 400;
+  line-height: 1.35;
+}
+
+.field input[type="date"],
+.field input[type="time"] {
+  display: block;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.field input[type="date"]::-webkit-date-and-time-value,
+.field input[type="time"]::-webkit-date-and-time-value {
+  min-width: 0;
+  text-align: left;
+}
+
+.field input[type="date"]::-webkit-datetime-edit,
+.field input[type="time"]::-webkit-datetime-edit {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.field .text-line, .field .text-note {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  caret-color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.field .text-line {
+  white-space: nowrap;
+  overflow-x: auto;
+}
+
+.field .text-note {
+  min-height: 96px;
+  white-space: pre-wrap;
+}
+
+.field .text-line:empty::before,
+.field .text-note:empty::before {
+  content: attr(data-hint);
+  color: var(--muted);
 }
 
 .field textarea { min-height: 96px; resize: vertical; }
 
 .field input::placeholder { color: var(--muted); }
 
-.time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.time-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.time-row > .field { min-width: 0; }
 
 .cat-pick { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 
