@@ -959,6 +959,16 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   font-weight: 600;
 }
 
+.field-label {
+  display: block;
+  white-space: normal;
+}
+
+.field-space {
+  display: inline;
+  white-space: pre;
+}
+
 .field input, .field textarea, .field select, .field .text-line, .field .text-note {
   width: 100%;
   max-width: 100%;

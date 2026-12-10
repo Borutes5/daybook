@@ -420,13 +420,48 @@ async function columnOf(page, itemId) {
   return page.locator(`article[data-item-id="${itemId}"]`).evaluate((el) => el.closest("[data-column]")?.dataset.day || "");
 }
 
+async function assertSheetCopy(page, expected) {
+  const bits = await page.evaluate(() => {
+    const tidy = (value) => String(value || "").replace(/\u200d/g, "").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").trim();
+    const out = [];
+    const title = document.querySelector("#sheet-title");
+    if (title) out.push({ kind: "title", text: tidy(title.innerText), joiner: (title.textContent || "").includes("\u200d") });
+    document.querySelectorAll(".sheet button").forEach((node) => {
+      out.push({ kind: "button", text: tidy(node.innerText), joiner: (node.textContent || "").includes("\u200d") });
+    });
+    document.querySelectorAll(".sheet .field-label, .sheet legend").forEach((node) => {
+      out.push({ kind: "label", text: tidy(node.innerText), joiner: false });
+    });
+    document.querySelectorAll(".sheet [data-hint]").forEach((node) => {
+      out.push({ kind: "hint", text: tidy(node.getAttribute("data-hint")), joiner: false });
+    });
+    return out;
+  });
+  const texts = bits.map((bit) => bit.text);
+  for (const phrase of expected) {
+    if (!texts.includes(phrase)) throw new Error(`missing “${phrase}” in ${texts.join(" | ")}`);
+  }
+  for (const bit of bits) {
+    if (bit.joiner) throw new Error(`${bit.kind} still has a zero-width joiner: ${bit.text}`);
+    if (/\s{2,}/.test(bit.text)) throw new Error(`doubled space in ${bit.text}`);
+    const compact = bit.text.replace(/\s/g, "").toLowerCase();
+    const glued = new Set([
+      "savelocation", "clearlocation", "saveitem", "savetrip", "deleteitem", "deletetrip",
+      "edittrip", "editlocation", "edititem", "addlocation", "additem", "copytrip",
+      "keepitem", "importbackup", "exportbackup", "uploadtrips", "markallseen",
+      "daylocation", "maplink", "bookingref",
+    ]);
+    if (!bit.text.includes(" ") && glued.has(compact)) throw new Error(`missing space in ${bit.kind}: ${bit.text}`);
+  }
+}
+
 async function runPhone(page) {
   await page.goto(page.url() === "about:blank" ? "/" : page.url());
   await waitForApp(page);
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.6.1") throw new Error(`version label is ${version}`);
+  if (version !== "v0.6.2") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -507,6 +542,10 @@ async function runPhone(page) {
   if (!sheetShape.labels.includes("Title") || !sheetShape.labels.includes("Place") || !sheetShape.labels.includes("Address")) {
     throw new Error(`visible labels changed: ${sheetShape.labels.join("|")}`);
   }
+  await assertSheetCopy(page, [
+    "Add item", "Title", "Start", "End", "Category", "Day", "Place", "Address",
+    "Map link", "Booking ref", "Notes", "Save item", "Close", "https://",
+  ]);
   await page.locator("[data-sheet='item'] [data-action='save-item']").click();
   if ((await page.locator("[data-sheet='item']").count()) === 0) throw new Error("empty item was saved");
   await page.locator("#q4t").fill("Sentinel <walk>");
@@ -525,6 +564,7 @@ async function runPhone(page) {
   if (detailHtml.includes("<walk>") || detailHtml.includes("<b")) throw new Error(`title was parsed as HTML: ${detailHtml}`);
   await detail.getByText("Bring water").waitFor();
   await detail.getByRole("button", { name: "Edit" }).click();
+  await assertSheetCopy(page, ["Edit item", "Save item", "Delete item", "Close", "Booking ref", "Map link"]);
   await page.locator("#q4t").fill("Sentinel walk edited");
   await page.locator("[data-sheet='item'] [data-action='save-item']").click();
   await page.getByText("Sentinel walk edited").waitFor();
@@ -637,6 +677,7 @@ async function runPhone(page) {
   }
   if (!/plaintext-only|true/.test(locationShape.editable)) throw new Error("day place is not contenteditable");
   if (/city|name|address|place|contact/i.test(locationShape.hint)) throw new Error(`hint looks like a contact: ${locationShape.hint}`);
+  await assertSheetCopy(page, ["Day location", "Location", "Save location", "Close", "Hotel, neighbourhood, or area"]);
   await page.locator("#q8w").fill("Sample City Centre");
   await page.locator("[data-sheet='location'] [data-action='save-location']").click();
   const boardLoc = page.locator('[data-column][data-day="2026-12-05"] .col-loc');
@@ -646,6 +687,9 @@ async function runPhone(page) {
   if ((await page.locator('[data-column][data-day="2026-12-06"] .col-loc').innerText()).trim() !== "Add location") {
     throw new Error("empty board day should offer Add location");
   }
+  await page.getByRole("button", { name: "Edit location for Sat 5 Dec" }).click();
+  await assertSheetCopy(page, ["Day location", "Location", "Save location", "Clear location", "Close", "Hotel, neighbourhood, or area"]);
+  await page.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("tab", { name: "Overview" }).click();
   const overviewLocation = (await page.locator('section[data-day="2026-12-05"] .day-location, section[data-day="2026-12-05"] .overview-loc').innerText()).trim();
@@ -876,6 +920,7 @@ async function runPhone(page) {
   await page.getByRole("button", { name: /Round trip marker/ }).waitFor();
 
   await page.getByRole("button", { name: "New trip" }).click();
+  await assertSheetCopy(page, ["New trip", "Name", "Starts", "Ends", "Save trip", "Close"]);
   await page.locator("#q7n").fill("LA test");
   await page.locator("#q7s").fill("2027-01-14");
   await page.locator("#q7e").fill("2027-01-16");

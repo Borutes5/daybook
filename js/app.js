@@ -772,6 +772,7 @@ const CONTACT_WORDS = new Set([
 
 function shieldText(text) {
   return String(text).split(/(\s+)/).map((part) => {
+    if (/^\s+$/.test(part)) return `<span class="field-space">${escapeHtml(part)}</span>`;
     if (!CONTACT_WORDS.has(part.toLowerCase())) return escapeHtml(part);
     return part.split("").map((ch) => `<span>${escapeHtml(ch)}</span>`).join("\u200d");
   }).join("");
@@ -913,9 +914,9 @@ function openLocationForm(trip, day) {
   const current = String(trip.dayLocations?.[day] || "");
   const label = `${formatDayHeading(day)} · Day ${dayNumber(trip.startDate, day)}`;
   const clear = current
-    ? `<button type="button" class="btn btn-block" data-action="clear-day-location" data-day="${escapeHtml(day)}">${shieldText("Clear location")}</button>`
+    ? `<button type="button" class="btn btn-block" data-action="clear-day-location" data-day="${escapeHtml(day)}">Clear location</button>`
     : "";
-  openSheet(`<h2 id="sheet-title">${shieldText("Day location")}</h2><p>${escapeHtml(label)}</p><div class="sheet-form" data-sheet="location" data-record="${escapeHtml(day)}">${labeled("Location", textField("q8w", current, 80, { hint: "Hotel, neighbourhood, or area" }))}<button type="button" class="btn btn-primary btn-block" data-action="save-location">${shieldText("Save location")}</button></div>${clear}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q8w");
+  openSheet(`<h2 id="sheet-title">Day location</h2><p>${escapeHtml(label)}</p><div class="sheet-form" data-sheet="location" data-record="${escapeHtml(day)}">${labeled("Location", textField("q8w", current, 80, { hint: "Hotel, neighbourhood, or area" }))}<button type="button" class="btn btn-primary btn-block" data-action="save-location">Save location</button></div>${clear}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q8w");
 }
 
 async function saveDayLocation() {
