@@ -247,13 +247,27 @@ export async function createFirebaseAdapter(config) {
         ops.push({ kind: "delete", ref: doc(db, paths.changes, id) });
       }
     }
+    const commits = [];
     for (let index = 0; index < ops.length; index += BATCH_LIMIT) {
       const batch = writeBatch(db);
       for (const op of ops.slice(index, index + BATCH_LIMIT)) {
         if (op.kind === "set") batch.set(op.ref, op.data);
         else batch.delete(op.ref);
       }
-      await batch.commit();
+      const commit = batch.commit();
+      commits.push(commit);
+      commit.catch((error) => {
+        lastError = String(error?.code || "write-failed");
+        emitSync();
+        if (mapError(error)?.code === "not-allowed" && syncListener) {
+          syncListener({
+            mode: "signed-out",
+            account: accountOf(auth.currentUser),
+            errorCode: "not-allowed",
+            detail: syncDetail(),
+          });
+        }
+      });
     }
     if (!ops.length) return onlineNow();
     if (!onlineNow()) return false;
@@ -261,15 +275,16 @@ export async function createFirebaseAdapter(config) {
     let acked = false;
     try {
       await Promise.race([
-        waitForPendingWrites(db).then(() => {
+        Promise.all(commits).then(() => waitForPendingWrites(db)).then(() => {
           acked = true;
         }),
         new Promise((resolve) => {
-          timer = setTimeout(resolve, 12000);
+          timer = setTimeout(resolve, 4000);
         }),
       ]);
     } catch (error) {
-      lastError = String(error?.code || "wait-failed");
+      if (mapError(error)?.code === "not-allowed") throw error;
+      lastError = String(error?.code || "write-failed");
       acked = false;
     } finally {
       clearTimeout(timer);

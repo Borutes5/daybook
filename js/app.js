@@ -879,17 +879,25 @@ function sheetRecord() {
 
 let savingSheet = false;
 
+function setSaveButtonsDisabled(disabled) {
+  document.querySelectorAll('[data-action="save-item"], [data-action="save-trip"], [data-action="save-location"]').forEach((button) => {
+    button.disabled = disabled;
+  });
+}
+
 async function saveOpenSheet() {
   if (savingSheet) return;
   const kind = document.querySelector("#sheet-root .sheet-form")?.dataset.sheet;
   if (!kind) return;
   savingSheet = true;
+  setSaveButtonsDisabled(true);
   try {
     if (kind === "trip") await saveTrip();
     else if (kind === "item") await saveItem();
     else if (kind === "location") await saveDayLocation();
   } finally {
     savingSheet = false;
+    if (document.querySelector("#sheet-root .sheet-form")) setSaveButtonsDisabled(false);
   }
 }
 

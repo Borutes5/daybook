@@ -461,7 +461,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.7.1") throw new Error(`version label is ${version}`);
+  if (version !== "v0.7.2") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -579,6 +579,28 @@ async function runPhone(page) {
   await page.getByRole("button", { name: "Delete item" }).click();
   await page.locator("[data-action='confirm-delete-item']").click();
   await page.getByRole("heading", { name: "Sentinel walk edited" }).waitFor({ state: "detached" });
+
+  await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
+  await page.locator("#q4t").fill("Double tap marker");
+  await page.evaluate(() => {
+    const button = document.querySelector(".sheet.is-editor [data-action='save-item']");
+    button.click();
+    button.click();
+  });
+  await page.locator(".sheet.is-editor").waitFor({ state: "detached" });
+  if (await page.locator(".detail h3", { hasText: "Double tap marker" }).count() !== 1) {
+    throw new Error("double tap created duplicate items");
+  }
+
+  await page.context().setOffline(true);
+  await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
+  await page.locator("#q4t").fill("Offline marker");
+  const offlineStarted = Date.now();
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor").waitFor({ state: "detached", timeout: 3000 });
+  if (Date.now() - offlineStarted > 2500) throw new Error("offline save hung");
+  await page.locator(".detail h3", { hasText: "Offline marker" }).waitFor();
+  await page.context().setOffline(false);
 
   await page.getByRole("tab", { name: "Board" }).click();
   await page.locator("[data-board]").waitFor();

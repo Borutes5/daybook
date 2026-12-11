@@ -18,7 +18,7 @@ On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the ico
 
 Text fields (trip name, item title, place, address, map link, booking ref, notes, day place) are `contenteditable="plaintext-only"` blocks, not `<input>` or `<textarea>`. iOS Safari attaches AutoFill Contact and contact QuickType to real text inputs, and it ignores `autocomplete="off"` when the label says Name, Place, Address, or Location. Renaming those inputs to `db-f1` in v0.6.0 did not stop it. There is no `<form>`, and the fields have no `name` attribute. Only the field label text is split with a zero-width joiner, so it still reads as Name or Location. Buttons and sheet titles are ordinary text, with their spaces left intact. Return on a single-line field still saves. Dates and times stay native inputs. The keyboard's previous / next / done bar cannot be removed. Dictionary suggestions can still appear. On iPhone, AutoFill Contact is gone.
 
-The header shows `v0.7.1` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.7.2` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -157,7 +157,7 @@ The home-screen icon is a separate app with its own storage. iOS often opens the
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.7.1`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.7.2`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 
