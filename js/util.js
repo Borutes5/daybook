@@ -3,7 +3,7 @@
  * and can shift a Singapore evening onto the next day.
  */
 
-export const APP_VERSION = "0.6.3";
+export const APP_VERSION = "0.7.0";
 export const MAX_TRIP_DAYS = 92;
 export const MAX_RENDER_DAYS = 400;
 
@@ -195,10 +195,12 @@ export function sanitizeUrl(value) {
 }
 
 export function mapLinks(item) {
+  if (item?.category === "flight") return [];
+  const saved = sanitizeUrl(item?.mapLink);
+  const query = String(item?.place || "").trim();
+  if (!saved && !query) return [];
   const links = [];
-  const saved = sanitizeUrl(item.mapLink);
   if (saved) links.push({ label: "Saved map", href: saved });
-  const query = String(item.address || item.place || "").trim();
   if (query) {
     const encoded = encodeURIComponent(query);
     links.push({ label: "Apple Maps", href: `https://maps.apple.com/?q=${encoded}` });

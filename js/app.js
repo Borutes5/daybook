@@ -50,6 +50,9 @@ const ICONS = {
   grip: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="1.4" fill="currentColor"/><circle cx="15" cy="7" r="1.4" fill="currentColor"/><circle cx="9" cy="12" r="1.4" fill="currentColor"/><circle cx="15" cy="12" r="1.4" fill="currentColor"/><circle cx="9" cy="17" r="1.4" fill="currentColor"/><circle cx="15" cy="17" r="1.4" fill="currentColor"/></svg>',
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3.2 7.2 8H10v7h4V8h2.8L12 3.2zM5 14v5h14v-5h2v7H3v-7h2z"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m7 10 5 5 5-5z"/></svg>',
+  reorder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 7h16v2H4zm0 4h16v2H4zm0 4h10v2H4z"/></svg>',
+  info: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-6h2zm0-8h-2V7h2z"/></svg>',
+  updown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m7 9 5-5 5 5H7zm0 6h10l-5 5-5-5z"/></svg>',
 };
 
 const ui = {
@@ -129,17 +132,32 @@ function wire() {
   document.addEventListener("paste", onSheetPaste);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented) {
+      if (document.querySelector(".discard-ask:not([hidden])")) {
+        hideDiscard();
+        return;
+      }
+      if (document.querySelector(".sheet.is-editor")) {
+        cancelItem();
+        return;
+      }
       closeSheet();
       return;
     }
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
     const target = event.target;
+    if (target instanceof HTMLElement && target.closest("[data-sheet='item']")) return;
     if (!(target instanceof HTMLInputElement)) return;
     if (target.type !== "date" && target.type !== "time") return;
     if (!target.closest("#sheet-root .sheet-form")) return;
     event.preventDefault();
     saveOpenSheet();
   });
+  document.addEventListener("change", onItemFieldChange);
+  document.addEventListener("input", onItemFieldChange);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", pinEditorSheet);
+    window.visualViewport.addEventListener("scroll", pinEditorSheet);
+  }
   document.getElementById("import-file").addEventListener("change", onImportFile);
   window.addEventListener("online", setOnlineState);
   window.addEventListener("offline", setOnlineState);
@@ -440,8 +458,46 @@ async function handleAction(action, el) {
       await applyImport();
       break;
     case "close-sheet":
+      if (document.querySelector(".sheet.is-editor")) {
+        cancelItem();
+        break;
+      }
       pendingImport = null;
       closeSheet();
+      break;
+    case "cancel-item":
+      cancelItem();
+      break;
+    case "keep-editing":
+      hideDiscard();
+      break;
+    case "discard-item":
+      itemBaseline = "";
+      closeSheet();
+      break;
+    case "toggle-category":
+      toggleHidden(".cat-menu");
+      break;
+    case "pick-category":
+      pickCategory(el.dataset.cat);
+      break;
+    case "toggle-details":
+      toggleHidden(".detail-menu");
+      break;
+    case "add-detail":
+      addDetailRow(el.dataset.detail);
+      break;
+    case "remove-detail":
+      removeDetailRow(el.dataset.detail);
+      break;
+    case "clear-time":
+      clearTime(el.dataset.target);
+      break;
+    case "arrange-help":
+      toggleHidden(".arrange-tip");
+      break;
+    case "close-tip":
+      document.querySelector(".arrange-tip")?.setAttribute("hidden", "");
       break;
     case "jump-ideas":
       document.querySelector('[data-column][data-day="ideas"]')?.scrollIntoView({
@@ -730,10 +786,9 @@ function boardHtml(trip) {
   const columns = eachDay(trip.startDate, trip.endDate).map((day) => columnHtml(trip, day, day === today));
   columns.push(columnHtml(trip, null, false));
   const arranging = ui.arrange;
-  const banner = arranging
-    ? `<p class="arrange-banner" data-arrange-banner>Arranging - hold a card to drag</p>`
-    : `<p class="board-hint">Tap Arrange, then long-press a card to drag it. <button type="button" class="text-btn inline" data-action="jump-ideas">Ideas</button> is the parking lot.</p>`;
-  return `<div class="board-wrap"><div class="board-bar wrap"><button type="button" class="btn arrange-btn" data-action="toggle-arrange" aria-pressed="${arranging ? "true" : "false"}">${arranging ? "Done" : "Arrange"}</button>${banner}</div><div class="board-scroll${arranging ? " is-arranging" : ""}" data-board-scroll data-board data-arrange="${arranging ? "1" : "0"}">${columns.join("")}</div></div>`;
+  const hint = arranging ? `<p class="arrange-hint">Hold a card to drag</p>` : "";
+  const tip = `<div class="arrange-tip" hidden><p>Tap Arrange, then hold and drag a card to move it. Tap Done when finished. Undo is on the message right after a move, and the latest move can also be undone from More.</p><button type="button" data-action="close-tip">OK</button></div>`;
+  return `<div class="board-wrap"><div class="board-bar wrap"><button type="button" class="arrange-pill" data-action="toggle-arrange" aria-pressed="${arranging ? "true" : "false"}">${arranging ? "✓ Done" : `${ICONS.reorder} Arrange`}</button><button type="button" class="info-btn" data-action="arrange-help" aria-label="How to arrange">${ICONS.info}</button>${hint}${tip}</div><div class="board-scroll${arranging ? " is-arranging" : ""}" data-board-scroll data-board data-arrange="${arranging ? "1" : "0"}">${columns.join("")}</div></div>`;
 }
 
 function columnHtml(trip, day, isToday) {
@@ -843,7 +898,7 @@ function onSheetBeforeInput(event) {
   if (!el || !el.closest("#sheet-root")) return;
   if (el.classList.contains("text-line") && (event.inputType === "insertParagraph" || event.inputType === "insertLineBreak")) {
     event.preventDefault();
-    saveOpenSheet();
+    if (!el.closest("[data-sheet='item']")) saveOpenSheet();
     return;
   }
   if (event.inputType === "insertFromPaste" || !event.inputType?.startsWith("insert")) return;
@@ -870,18 +925,34 @@ function onSheetPaste(event) {
   }
 }
 
-function openSheet(html, focusSelector) {
+function openSheet(html, focusSelector, options = {}) {
+  const editor = Boolean(options.editor);
   document.body.classList.add("sheet-open");
   const root = document.getElementById("sheet-root");
-  root.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title"><div class="sheet-handle" aria-hidden="true"></div>${html}</div>`;
-  const focus = root.querySelector(focusSelector || "[contenteditable], input, select, button");
-  focus?.focus();
+  const handle = editor ? "" : `<div class="sheet-handle" aria-hidden="true"></div>`;
+  const klass = editor ? "sheet is-editor" : "sheet";
+  root.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="${klass}" role="dialog" aria-modal="true" aria-labelledby="sheet-title">${handle}${html}</div>`;
+  if (editor) pinEditorSheet();
+  else if (focusSelector !== false) {
+    const focus = root.querySelector(focusSelector || "[contenteditable], input, select, button");
+    focus?.focus();
+  }
+}
+
+function pinEditorSheet() {
+  const sheet = document.querySelector(".sheet.is-editor");
+  if (!sheet || !window.visualViewport) return;
+  const view = window.visualViewport;
+  sheet.style.top = `${view.offsetTop + 64}px`;
+  sheet.style.bottom = `${Math.max(0, window.innerHeight - view.offsetTop - view.height)}px`;
 }
 
 function closeSheet() {
   pendingImport = null;
+  itemBaseline = "";
   document.body.classList.remove("sheet-open");
-  document.getElementById("sheet-root").innerHTML = "";
+  const root = document.getElementById("sheet-root");
+  if (root) root.innerHTML = "";
 }
 
 function openTripForm(trip) {
@@ -891,23 +962,178 @@ function openTripForm(trip) {
   openSheet(`<h2 id="sheet-title">${trip ? "Edit trip" : "New trip"}</h2><div class="sheet-form" data-sheet="trip" data-record="${record}">${labeled("Name", textField("q7n", trip?.name || "", 140))}<div class="time-row">${nativeField("q7s", "Starts", "date", start)}${nativeField("q7e", "Ends", "date", end)}</div><button type="button" class="btn btn-primary btn-block" data-action="save-trip">Save trip</button></div><button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q7n");
 }
 
+let itemBaseline = "";
+
+function stackRow(label, control) {
+  return `<div class="ios-row ios-stack"><div class="field-label">${shieldText(label)}</div>${control}</div>`;
+}
+
+function timeRow(label, token, value) {
+  return `<div class="ios-row"><div class="field-label">${shieldText(label)}</div><div class="time-slot${value ? "" : " is-empty"}" data-time-slot="${token}"><input id="${token}" data-field="${token}" class="time-native" type="time" step="60" autocomplete="off" value="${escapeHtml(value)}"><button type="button" class="time-clear" data-action="clear-time" data-target="${token}" aria-label="Clear time">×</button></div></div>`;
+}
+
+function categoryMenu(selected) {
+  return CATEGORIES.map((entry) => {
+    const current = entry.id === selected ? ` aria-current="true"` : "";
+    return `<button type="button" data-action="pick-category" data-cat="${entry.id}"${current}><span class="cat-tile" data-cat="${entry.id}">${ICONS[entry.id]}</span><span>${entry.label}</span></button>`;
+  }).join("");
+}
+
+function detailRow(key, label, control, shown) {
+  return `<div class="ios-row ios-stack" data-detail-row="${key}"${shown ? "" : " hidden"}><div class="detail-row-top"><div class="field-label">${shieldText(label)}</div><button type="button" class="detail-remove" data-action="remove-detail" data-detail="${key}" aria-label="Remove this row">×</button></div>${control}</div>`;
+}
+
 function openItemForm(trip, item, presetDay) {
   const selected = item ? (bucketDay(trip, item.day) || "") : (presetDay || "");
-  const options = [`<option value=""${selected ? "" : " selected"}>Ideas / Parking lot</option>`]
+  const cat = item?.category || "activity";
+  const category = categoryById(cat);
+  const options = [`<option value=""${selected ? "" : " selected"}>Ideas</option>`]
     .concat(eachDay(trip.startDate, trip.endDate).map((day) => {
       const picked = day === selected ? " selected" : "";
       return `<option value="${day}"${picked}>${escapeHtml(formatDayHeading(day))} · Day ${dayNumber(trip.startDate, day)}</option>`;
     }))
     .join("");
-  const categories = CATEGORIES.map((category) => {
-    const checked = (item?.category || "activity") === category.id ? " checked" : "";
-    return `<label class="cat-option" data-cat="${category.id}"><input type="radio" name="q4c" value="${category.id}"${checked}><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span>${category.label}</span></label>`;
-  }).join("");
-  const remove = item
-    ? `<button type="button" class="btn btn-danger btn-block" data-action="ask-delete-item" data-item-id="${escapeHtml(item.id)}">Delete item</button>`
-    : "";
   const record = item ? escapeHtml(item.id) : "";
-  openSheet(`<h2 id="sheet-title">${item ? "Edit item" : "Add item"}</h2><div class="sheet-form" data-sheet="item" data-record="${record}">${labeled("Title", textField("q4t", item?.title || "", 140))}<div class="time-row">${nativeField("q4a", "Start", "time", item?.time || "", 'step="60"')}${nativeField("q4b", "End", "time", item?.endTime || "", 'step="60"')}</div><fieldset class="field"><legend>Category</legend><div class="cat-pick">${categories}</div></fieldset>${labeled("Day", `<select id="q4d" data-field="q4d" autocomplete="off">${options}</select>`)}${labeled("Place", textField("q4p", item?.place || "", 200, { cap: "off", spell: false }))}${labeled("Address", textField("q4r", item?.address || "", 300, { cap: "off", spell: false }))}${labeled("Map link", textField("q4m", item?.mapLink || "", 2000, { cap: "off", spell: false, hint: "https://" }))}${labeled("Booking ref", textField("q4k", item?.bookingRef || "", 80, { cap: "characters", spell: false }))}${labeled("Notes", textField("q4o", item?.notes || "", 2000, { note: true }))}<button type="button" class="btn btn-primary btn-block" data-action="save-item">Save item</button></div>${remove}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`, "#q4t");
+  const showAddress = Boolean(String(item?.address || "").trim());
+  const showMap = Boolean(String(item?.mapLink || "").trim());
+  const showRef = Boolean(String(item?.bookingRef || "").trim());
+  const remove = item
+    ? `<button type="button" class="delete-link" data-action="ask-delete-item" data-item-id="${escapeHtml(item.id)}">Delete item</button>`
+    : "";
+  const choices = [
+    ["address", "Address"],
+    ["map", "Map link"],
+    ["ref", "Booking ref"],
+  ].map(([key, label]) => `<button type="button" data-action="add-detail" data-detail="${key}">${label}</button>`).join("");
+  const html = `<div class="editor-bar"><button type="button" class="editor-cancel" data-action="cancel-item">Cancel</button><h2 id="sheet-title" class="editor-title">${item ? "Edit item" : "New item"}</h2><button type="button" class="editor-save" data-action="save-item">Save</button></div><div class="editor-body"><div class="sheet-form" data-sheet="item" data-record="${record}" data-cat="${escapeHtml(cat)}"><div class="ios-group">${stackRow("Title", textField("q4t", item?.title || "", 140))}${stackRow("Place", textField("q4p", item?.place || "", 200, { cap: "off", spell: false }))}<div class="ios-row"><div class="field-label">${shieldText("Day")}</div><div class="ios-value"><select id="q4d" data-field="q4d" class="ios-select" autocomplete="off">${options}</select><span class="ios-chevron" aria-hidden="true">${ICONS.updown}</span></div></div>${timeRow("Start", "q4a", item?.time || "")}${timeRow("End", "q4b", item?.endTime || "")}<div class="ios-row"><div class="field-label">${shieldText("Category")}</div><button type="button" class="ios-value" data-action="toggle-category"><span class="cat-tile" data-cat="${category.id}" data-cat-tile>${ICONS[category.id]}</span><span data-cat-name>${escapeHtml(category.label)}</span><span class="ios-chevron" aria-hidden="true">${ICONS.chevron}</span></button><div class="cat-menu" hidden>${categoryMenu(cat)}</div></div>${stackRow("Notes", textField("q4o", item?.notes || "", 2000, { note: true }))}</div><button type="button" class="add-detail" data-action="toggle-details">+ Add detail</button><p class="detail-hint">Address, map link, booking ref</p><div class="detail-menu" hidden>${choices}</div><div class="ios-group" data-extra-group${showAddress || showMap || showRef ? "" : " hidden"}>${detailRow("address", "Address", textField("q4r", item?.address || "", 300, { cap: "off", spell: false }), showAddress)}${detailRow("map", "Map link", textField("q4m", item?.mapLink || "", 2000, { cap: "off", spell: false, hint: "https://" }), showMap)}${detailRow("ref", "Booking ref", textField("q4k", item?.bookingRef || "", 80, { cap: "characters", spell: false }), showRef)}</div>${remove}<div class="discard-ask" hidden><p>Discard changes?</p><button type="button" class="btn btn-danger btn-block" data-action="discard-item">Discard</button><button type="button" class="btn btn-primary btn-block" data-action="keep-editing">Keep editing</button></div></div></div>`;
+  openSheet(html, false, { editor: true });
+  refreshAddDetail();
+  itemBaseline = snapshotItem();
+}
+
+function snapshotItem() {
+  const sheet = document.querySelector("[data-sheet='item']");
+  if (!sheet) return "";
+  return JSON.stringify({
+    title: controlValue("q4t"),
+    place: controlValue("q4p"),
+    day: controlValue("q4d"),
+    start: controlValue("q4a"),
+    end: controlValue("q4b"),
+    cat: sheet.dataset.cat || "",
+    notes: controlValue("q4o"),
+    address: controlValue("q4r"),
+    map: controlValue("q4m"),
+    ref: controlValue("q4k"),
+  });
+}
+
+function itemDirty() {
+  return Boolean(itemBaseline) && snapshotItem() !== itemBaseline;
+}
+
+function hideDiscard() {
+  const ask = document.querySelector(".discard-ask");
+  if (ask) ask.hidden = true;
+}
+
+function cancelItem() {
+  if (!document.querySelector(".sheet.is-editor")) {
+    closeSheet();
+    return;
+  }
+  if (!itemDirty()) {
+    itemBaseline = "";
+    closeSheet();
+    return;
+  }
+  const ask = document.querySelector(".discard-ask");
+  if (ask) ask.hidden = false;
+}
+
+function toggleHidden(selector) {
+  const el = document.querySelector(selector);
+  if (el) el.hidden = !el.hidden;
+}
+
+function pickCategory(id) {
+  const sheet = document.querySelector("[data-sheet='item']");
+  if (!sheet || !CATEGORIES.some((entry) => entry.id === id)) return;
+  sheet.dataset.cat = id;
+  const category = categoryById(id);
+  const tile = sheet.querySelector("[data-cat-tile]");
+  const name = sheet.querySelector("[data-cat-name]");
+  if (tile) {
+    tile.dataset.cat = category.id;
+    tile.innerHTML = ICONS[category.id];
+  }
+  if (name) name.textContent = category.label;
+  const menu = sheet.querySelector(".cat-menu");
+  if (menu) menu.hidden = true;
+}
+
+function refreshTimeSlot(token) {
+  const slot = document.querySelector(`[data-time-slot="${token}"]`);
+  const input = document.getElementById(token);
+  if (!slot || !(input instanceof HTMLInputElement)) return;
+  slot.classList.toggle("is-empty", !input.value);
+}
+
+function refreshAddDetail() {
+  const sheet = document.querySelector("[data-sheet='item']");
+  if (!sheet) return;
+  let shown = 0;
+  let hidden = 0;
+  sheet.querySelectorAll("[data-detail-row]").forEach((row) => {
+    const key = row.dataset.detailRow;
+    const choice = sheet.querySelector(`[data-action="add-detail"][data-detail="${key}"]`);
+    if (choice) choice.hidden = !row.hidden;
+    if (row.hidden) hidden += 1;
+    else shown += 1;
+  });
+  const group = sheet.querySelector("[data-extra-group]");
+  if (group) group.hidden = shown === 0;
+  const add = sheet.querySelector("[data-action='toggle-details']");
+  const hint = sheet.querySelector(".detail-hint");
+  if (add) add.hidden = hidden === 0;
+  if (hint) hint.hidden = hidden === 0;
+  if (hidden === 0) {
+    const menu = sheet.querySelector(".detail-menu");
+    if (menu) menu.hidden = true;
+  }
+}
+
+function addDetailRow(key) {
+  const sheet = document.querySelector("[data-sheet='item']");
+  const row = sheet?.querySelector(`[data-detail-row="${key}"]`);
+  if (!row) return;
+  row.hidden = false;
+  const menu = sheet.querySelector(".detail-menu");
+  if (menu) menu.hidden = true;
+  refreshAddDetail();
+  row.querySelector("[contenteditable]")?.focus();
+}
+
+function removeDetailRow(key) {
+  const row = document.querySelector(`[data-detail-row="${key}"]`);
+  if (!row) return;
+  const field = row.querySelector("[contenteditable]");
+  if (field) field.textContent = "";
+  row.hidden = true;
+  refreshAddDetail();
+}
+
+function clearTime(token) {
+  const input = document.getElementById(token);
+  if (!(input instanceof HTMLInputElement)) return;
+  input.value = "";
+  refreshTimeSlot(token);
+}
+
+function onItemFieldChange(event) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || !target.closest("[data-sheet='item']")) return;
+  if (target.id === "q4a" || target.id === "q4b") refreshTimeSlot(target.id);
 }
 
 function openLocationForm(trip, day) {
@@ -1111,7 +1337,7 @@ async function saveItem() {
     toast("Map link needs to be a web address.");
     return;
   }
-  const picked = document.querySelector('#sheet-root input[name="q4c"]:checked')?.value;
+  const picked = document.querySelector("[data-sheet='item']")?.dataset.cat;
   const fields = {
     title,
     time: normalizeTime(controlValue("q4a")),
@@ -1403,11 +1629,13 @@ function openUploadSheet(upload) {
 function toast(message, options = {}) {
   const sheet = document.querySelector(".sheet");
   if (sheet && document.body.classList.contains("sheet-open") && !options.force) {
-    let note = sheet.querySelector(".form-error");
+    const host = sheet.querySelector(".editor-body") || sheet;
+    let note = host.querySelector(".form-error");
     if (!note) {
       note = document.createElement("p");
       note.className = "form-error";
-      sheet.querySelector("h2")?.insertAdjacentElement("afterend", note);
+      if (host.classList.contains("editor-body")) host.prepend(note);
+      else sheet.querySelector("h2")?.insertAdjacentElement("afterend", note);
     }
     note.textContent = message;
     return;

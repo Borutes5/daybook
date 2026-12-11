@@ -422,7 +422,7 @@ async function columnOf(page, itemId) {
 
 async function assertSheetCopy(page, expected) {
   const bits = await page.evaluate(() => {
-    const tidy = (value) => String(value || "").replace(/\u200d/g, "").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").trim();
+    const tidy = (value) => String(value || "").replace(/\u200d/g, "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
     const out = [];
     const title = document.querySelector("#sheet-title");
     if (title) out.push({ kind: "title", text: tidy(title.innerText), joiner: (title.textContent || "").includes("\u200d") });
@@ -461,7 +461,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.6.3") throw new Error(`version label is ${version}`);
+  if (version !== "v0.7.0") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -539,34 +539,41 @@ async function runPhone(page) {
   if (sheetShape.names.some((name) => /name|title|address|place|location|contact|city|phone|email/i.test(name))) {
     throw new Error(`item fields look like contacts: ${sheetShape.names.join(",")}`);
   }
-  if (!sheetShape.labels.includes("Title") || !sheetShape.labels.includes("Place") || !sheetShape.labels.includes("Address")) {
+  if (!sheetShape.labels.includes("Title") || !sheetShape.labels.includes("Place") || !sheetShape.labels.includes("Notes")) {
     throw new Error(`visible labels changed: ${sheetShape.labels.join("|")}`);
   }
   await assertSheetCopy(page, [
-    "Add item", "Title", "Start", "End", "Category", "Day", "Place", "Address",
-    "Map link", "Booking ref", "Notes", "Save item", "Close", "https://",
+    "New item", "Title", "Start", "End", "Category", "Day", "Place", "Notes", "Save", "Cancel", "+ Add detail",
   ]);
-  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  if (await page.locator(".sheet-handle").count()) throw new Error("edit sheet still has a grab handle");
+  if (await page.locator("[data-sheet='item']").evaluate((node) => document.activeElement === node.querySelector("#q4t"))) {
+    throw new Error("edit sheet focused a field on open");
+  }
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
   if ((await page.locator("[data-sheet='item']").count()) === 0) throw new Error("empty item was saved");
   await page.locator("#q4t").fill("Sentinel <walk>");
   await page.locator("#q4a").fill("16:00");
   await page.locator("#q4p").fill("Example Park");
   await page.locator("#q4o").fill("Bring water");
+  await page.getByRole("button", { name: "Add detail" }).click();
+  await page.getByRole("button", { name: "Booking ref", exact: true }).click();
   await page.locator("#q4k").fill("DEMO-ADD");
+  await page.getByRole("button", { name: "Add detail" }).click();
+  await page.getByRole("button", { name: "Map link", exact: true }).click();
   await page.locator("#q4m").fill("javascript:alert(1)");
-  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
   await page.getByText("Map link needs to be a web address.").waitFor();
   await page.locator("#q4m").fill("");
-  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
   const detail = page.locator(".detail", { hasText: "Sentinel <walk>" });
   await detail.waitFor();
   const detailHtml = await detail.locator("h3").innerHTML();
   if (detailHtml.includes("<walk>") || detailHtml.includes("<b")) throw new Error(`title was parsed as HTML: ${detailHtml}`);
   await detail.getByText("Bring water").waitFor();
   await detail.getByRole("button", { name: "Edit" }).click();
-  await assertSheetCopy(page, ["Edit item", "Save item", "Delete item", "Close", "Booking ref", "Map link"]);
+  await assertSheetCopy(page, ["Edit item", "Save", "Delete item", "Cancel", "Booking ref"]);
   await page.locator("#q4t").fill("Sentinel walk edited");
-  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
   await page.getByText("Sentinel walk edited").waitFor();
   await page.locator(".detail", { hasText: "Sentinel walk edited" }).getByRole("button", { name: "Edit" }).click();
   await page.getByRole("button", { name: "Delete item" }).click();
@@ -605,13 +612,15 @@ async function runPhone(page) {
   if (await page.locator('[data-column][data-day="ideas"] .col-loc').count()) {
     throw new Error("Ideas column has a location row");
   }
-  const ideasChip = await page.locator("[data-action='jump-ideas']").boundingBox();
-  if (!ideasChip || ideasChip.height < 44) throw new Error(`Ideas link is ${ideasChip?.height}px tall`);
+  const infoBtn = await page.locator("[data-action='arrange-help']").boundingBox();
+  if (!infoBtn || infoBtn.width < 36 || infoBtn.height < 36) throw new Error(`arrange help is ${infoBtn?.width}x${infoBtn?.height}`);
   const sidePad = await page.locator(".board-bar").evaluate((el) => getComputedStyle(el).paddingLeft);
   if (sidePad !== "16px") throw new Error(`board bar padding is ${sidePad}`);
   const scrollPad = await page.locator("[data-board-scroll]").evaluate((el) => getComputedStyle(el).scrollPaddingInline);
   if (!String(scrollPad).includes("16px")) throw new Error(`board scroll padding is ${scrollPad}`);
-  await page.getByText("Tap Arrange, then long-press a card to drag it.").waitFor();
+  await page.locator("[data-action='arrange-help']").click();
+  await page.getByText("Tap Arrange, then hold and drag a card to move it.").waitFor();
+  await page.getByRole("button", { name: "OK" }).click();
   if (await page.locator("[data-action='move-menu'], .move-btn").count()) {
     throw new Error("board cards still have a Move button");
   }
@@ -711,6 +720,9 @@ async function runPhone(page) {
     await page.locator('section[data-day="2026-12-05"] .day-toggle').click();
   }
   await page.locator('[data-day="2026-12-05"] .notes').waitFor();
+  if (await page.locator('[data-day="2026-12-05"] .detail[data-cat="flight"] a', { hasText: "Apple Maps" }).count()) {
+    throw new Error("flights should not show Maps buttons");
+  }
   const notesSelect = await page.locator('[data-day="2026-12-05"] .notes').evaluate((el) => getComputedStyle(el).userSelect);
   if (notesSelect === "none") throw new Error("notes inside an open day are not selectable");
   await page.locator('[data-day="2026-12-05"]').getByRole("button", { name: "Edit location" }).waitFor();
@@ -747,8 +759,8 @@ async function runPhone(page) {
 
   await page.getByRole("tab", { name: "Board" }).click();
   await page.getByRole("button", { name: "Arrange", exact: true }).click();
-  await page.getByRole("button", { name: "Done", exact: true }).waitFor();
-  await page.getByText("Arranging - hold a card to drag", { exact: true }).waitFor();
+  await page.getByRole("button", { name: /Done/ }).waitFor();
+  await page.getByText("Hold a card to drag", { exact: true }).waitFor();
   if (await page.locator("[data-board]").getAttribute("data-arrange") !== "1") {
     throw new Error("Arrange did not unlock the board");
   }
@@ -931,7 +943,7 @@ async function runPhone(page) {
   if (await page.getByText("Day 4").count()) throw new Error("an extra day was generated");
   await page.locator('[data-day="2027-01-16"] [data-action="add-item"]').click();
   await page.locator("#q4t").fill("Parked later");
-  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
   await page.locator("[data-sheet='item']").waitFor({ state: "detached" });
   await page.getByText("Parked later").waitFor();
   if (await page.locator(".trip-tip").count()) throw new Error("tip stayed after the first item");
@@ -951,7 +963,7 @@ async function runPhone(page) {
   await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
   await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
   await page.locator("#q4t").fill("Offline note");
-  await page.locator("[data-sheet='item'] [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
   await page.locator("[data-sheet='item']").waitFor({ state: "detached" });
   await page.getByText("Offline note").waitFor();
   await page.context().setOffline(true);
