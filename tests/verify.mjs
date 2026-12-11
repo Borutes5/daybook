@@ -461,7 +461,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.7.0") throw new Error(`version label is ${version}`);
+  if (version !== "v0.7.1") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -630,6 +630,8 @@ async function runPhone(page) {
   if (await page.locator("[data-board]").getAttribute("data-arrange") !== "0") {
     throw new Error("board is not locked by default");
   }
+  const cardShrink = await page.locator("[data-board] .card").first().evaluate((el) => getComputedStyle(el).flexShrink);
+  if (cardShrink !== "0") throw new Error(`board cards can shrink (${cardShrink})`);
   if ((await page.getByRole("button", { name: "Arrange", exact: true }).count()) !== 1) {
     throw new Error("Arrange toggle is missing");
   }

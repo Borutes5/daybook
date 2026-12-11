@@ -584,6 +584,8 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 .detail {
   position: relative;
   overflow: hidden;
+  flex: none;
+  min-height: min-content;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -907,7 +909,11 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
   position: relative;
   overflow: hidden;
   display: flex;
+  flex: none;
   align-items: stretch;
+  align-self: stretch;
+  min-height: min-content;
+  height: auto;
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -945,8 +951,9 @@ main { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 }
 
 .card-main {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: min-content;
   text-align: left;
   padding: 10px 8px 10px 14px;
 }
