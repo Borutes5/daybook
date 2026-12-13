@@ -461,7 +461,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.7.2") throw new Error(`version label is ${version}`);
+  if (version !== "v0.7.3") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -1028,8 +1028,18 @@ async function runPhone(page) {
   }
   await page.evaluate(() => { document.documentElement.style.fontSize = ""; document.documentElement.style.zoom = ""; });
   await page.locator("#q7n").fill("Today header");
-  await page.locator("#q7s").fill("2026-12-10");
-  await page.locator("#q7e").fill("2026-12-12");
+  const aroundToday = await page.evaluate(() => {
+    const iso = (offset) => {
+      const next = new Date();
+      next.setDate(next.getDate() + offset);
+      const month = String(next.getMonth() + 1).padStart(2, "0");
+      const day = String(next.getDate()).padStart(2, "0");
+      return `${next.getFullYear()}-${month}-${day}`;
+    };
+    return { start: iso(-1), end: iso(1) };
+  });
+  await page.locator("#q7s").fill(aroundToday.start);
+  await page.locator("#q7e").fill(aroundToday.end);
   await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
   await page.getByRole("heading", { name: "Today header" }).waitFor();
   await page.getByRole("tab", { name: "Board" }).click();
@@ -1135,6 +1145,36 @@ async function runPhone(page) {
   });
   if (headFit.radius !== "14px") throw new Error(`open head radius is ${headFit.radius}`);
   if (!headFit.inside) throw new Error("open head paints outside the card border");
+
+  await page.getByRole("button", { name: "Trips" }).click();
+  await page.getByRole("button", { name: "New trip" }).click();
+  await page.locator("#q7n").fill("Scroll marker");
+  await page.locator("#q7s").fill("2027-03-01");
+  await page.locator("#q7e").fill("2027-03-14");
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
+  await page.getByRole("heading", { name: "Scroll marker" }).waitFor();
+  for (let index = 1; index <= 10; index += 1) {
+    await page.locator('[data-day="2027-03-01"] [data-action="add-item"]').click();
+    await page.locator("#q4t").fill(`Tall day item ${index} with a long title`);
+    await page.locator("#q4p").fill("Place line");
+    await page.locator(".sheet.is-editor [data-action='save-item']").click();
+    await page.locator(".sheet.is-editor").waitFor({ state: "detached" });
+  }
+  await page.locator('section[data-day="2027-03-01"]').evaluate((section) => {
+    const rect = section.getBoundingClientRect();
+    window.scrollTo(0, window.scrollY + rect.bottom - window.innerHeight + 8);
+  });
+  await page.locator('section[data-day="2027-03-02"] .day-toggle').evaluate((button) => button.click());
+  const landed = await page.evaluate(() => {
+    const top = document.querySelector(".top").getBoundingClientRect().height;
+    const section = Array.from(document.querySelectorAll("section.day")).find((node) => node.dataset.day === "2027-03-02");
+    return { top, y: section.getBoundingClientRect().top, expanded: section.dataset.expanded };
+  });
+  if (landed.expanded !== "1") throw new Error("next day did not open");
+  if (landed.y < landed.top || landed.y > landed.top + 24) {
+    throw new Error(`opened day scrolled to ${landed.y}, header is ${landed.top}`);
+  }
+
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByRole("heading", { name: "Trips" }).waitFor();
 }

@@ -68,6 +68,7 @@ const ui = {
   seen: { trips: {}, items: {} },
   scrollToday: false,
   forceTop: false,
+  scrollDay: null,
 };
 
 const LOCAL_MODE_KEY = "daybook-mode";
@@ -362,6 +363,7 @@ async function handleAction(action, el) {
       ui.screen = "trips";
       ui.forceTop = true;
       ui.scrollToday = false;
+      ui.scrollDay = null;
       closeSheet();
       render();
       break;
@@ -372,6 +374,7 @@ async function handleAction(action, el) {
       ui.view = next;
       ui.scrollToday = Boolean(trip && tripIncludesToday(trip));
       ui.forceTop = !ui.scrollToday;
+      ui.scrollDay = null;
       render();
       break;
     }
@@ -383,7 +386,9 @@ async function handleAction(action, el) {
       break;
     case "toggle-day": {
       const key = el.dataset.day;
-      ui.expanded = ui.expanded === key ? null : key;
+      const opening = ui.expanded !== key;
+      ui.expanded = opening ? key : null;
+      ui.scrollDay = { key, onlyIfAbove: !opening };
       render();
       break;
     }
@@ -579,6 +584,7 @@ function openTrip(id) {
   ui.expanded = null;
   ui.scrollToday = tripIncludesToday(trip);
   ui.forceTop = !ui.scrollToday;
+  ui.scrollDay = null;
   closeSheet();
   render();
 }
@@ -630,6 +636,26 @@ function render() {
   } else if (ui.forceTop) {
     ui.forceTop = false;
     window.scrollTo(0, 0);
+  } else if (ui.scrollDay) {
+    const req = ui.scrollDay;
+    ui.scrollDay = null;
+    if (req.onlyIfAbove) window.scrollTo(0, y);
+    const section = Array.from(document.querySelectorAll("section.day")).find((node) => node.dataset.day === req.key);
+    const topBar = document.querySelector(".top");
+    const offset = (topBar ? topBar.getBoundingClientRect().height : 0) + 8;
+    if (section) {
+      const rect = section.getBoundingClientRect();
+      if (!req.onlyIfAbove || rect.top < offset) {
+        const targetY = Math.max(0, Math.round(rect.top + window.scrollY - offset));
+        document.documentElement.style.overflowAnchor = "none";
+        window.scrollTo(0, targetY);
+        requestAnimationFrame(() => {
+          document.documentElement.style.overflowAnchor = "";
+        });
+      }
+    } else {
+      window.scrollTo(0, y);
+    }
   } else {
     window.scrollTo(0, y);
     const nextBoard = document.querySelector("[data-board-scroll]");
