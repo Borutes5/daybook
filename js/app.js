@@ -5,7 +5,7 @@
 
 import { installDrag } from "./drag.js";
 import { createLocalAdapter, normalize } from "./storage.js";
-import { applyNorthernLightsLocations, itemUpdateLabel, markItemSeenState, markTripSeenState, unseenChangesForTrip } from "./sync.js";
+import { applyNorthernLightsLocations, markItemSeenState, markTripSeenState, unseenChangesForTrip } from "./sync.js";
 import {
   CATEGORIES,
   APP_VERSION,
@@ -404,6 +404,12 @@ async function handleAction(action, el) {
     case "more-menu":
       openMoreMenu();
       break;
+    case "show-all-changes":
+      document.querySelectorAll(".change-log li.is-extra").forEach((item) => {
+        item.hidden = false;
+      });
+      el.remove();
+      break;
     case "mark-seen":
       if (ui.tripId) {
         acknowledgeTrip(ui.tripId);
@@ -739,14 +745,7 @@ function overviewHtml(trip) {
   const today = todayISO();
   const days = eachDay(trip.startDate, trip.endDate).map((day) => daySection(trip, day, day === today));
   days.push(daySection(trip, null, false));
-  return `${updatesBanner(trip)}${days.join("")}`;
-}
-
-function updatesBanner(trip) {
-  const count = unseenCount(trip.id);
-  if (!count) return "";
-  const word = count === 1 ? "update" : "updates";
-  return `<div class="updates-banner"><p>${count} ${word} since you last opened · <button type="button" class="text-btn inline" data-action="open-recent">View</button></p><button type="button" class="text-btn" data-action="mark-seen">Mark all seen</button></div>`;
+  return days.join("");
 }
 
 function daySection(trip, day, isToday) {
@@ -771,15 +770,7 @@ function daySection(trip, day, isToday) {
 function summaryLine(trip, item) {
   const time = formatTimeSpan(item);
   const clock = `<span class="summary-time">${escapeHtml(time)}</span>`;
-  const tag = updateTag(trip, item);
-  const updated = tag ? " is-updated" : "";
-  return `<span class="summary-line${updated}">${clock}<span class="summary-title">${escapeHtml(item.title)}</span>${tag}</span>`;
-}
-
-function updateTag(trip, item) {
-  const label = itemUpdateLabel(unseenForItem(trip.id, item.id));
-  if (!label) return "";
-  return `<span class="update-tag">${escapeHtml(label)}</span>`;
+  return `<span class="summary-line">${clock}<span class="summary-title">${escapeHtml(item.title)}</span></span>`;
 }
 
 function detailBlock(trip, day, items) {
@@ -802,9 +793,7 @@ function detailCard(item) {
   if (item.bookingRef) bits.push(`<p class="ref">${escapeHtml(item.bookingRef)}</p>`);
   if (item.notes) bits.push(`<p class="notes">${escapeHtml(item.notes).replace(/\n/g, "<br>")}</p>`);
   const links = mapLinks(item).map((link) => `<a class="btn" href="${escapeHtml(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join("");
-  const tag = updateTag(currentTrip(), item);
-  const updated = tag ? " is-updated" : "";
-  return `<article class="detail${updated}" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}"><div class="detail-top"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span class="detail-kicker">${time ? `${escapeHtml(time)} · ` : ""}${escapeHtml(category.label)}</span>${tag}<button type="button" class="text-btn" data-action="edit-item" data-item-id="${escapeHtml(item.id)}">Edit</button></div><h3>${escapeHtml(item.title)}</h3>${bits.join("")}${links ? `<div class="map-row">${links}</div>` : ""}</article>`;
+  return `<article class="detail" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}"><div class="detail-top"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span><span class="detail-kicker">${time ? `${escapeHtml(time)} · ` : ""}${escapeHtml(category.label)}</span><button type="button" class="text-btn" data-action="edit-item" data-item-id="${escapeHtml(item.id)}">Edit</button></div><h3>${escapeHtml(item.title)}</h3>${bits.join("")}${links ? `<div class="map-row">${links}</div>` : ""}</article>`;
 }
 
 function boardHtml(trip) {
@@ -841,9 +830,7 @@ function cardHtml(item) {
   const category = categoryById(item.category);
   const time = formatTimeSpan(item);
   const place = item.place ? `<span class="card-place">${escapeHtml(item.place)}</span>` : "";
-  const tag = updateTag(currentTrip(), item);
-  const updated = tag ? " is-updated" : "";
-  return `<article class="card${updated}" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false">${tag}<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button></article>`;
+  return `<article class="card" data-item-id="${escapeHtml(item.id)}" data-cat="${category.id}" draggable="false"><button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${escapeHtml(item.title)}">${ICONS.grip}</button><button type="button" class="card-main" data-action="edit-item"><span class="card-kicker"><span class="cat-tile" data-cat="${category.id}">${ICONS[category.id]}</span>${time ? `<span class="card-time">${escapeHtml(time)}</span>` : ""}<span class="card-cat">${escapeHtml(category.label)}</span></span><span class="card-title">${escapeHtml(item.title)}</span>${place}</button></article>`;
 }
 
 const CONTACT_WORDS = new Set([
@@ -961,13 +948,14 @@ function onSheetPaste(event) {
 
 function openSheet(html, focusSelector, options = {}) {
   const editor = Boolean(options.editor);
+  const more = Boolean(options.more);
   document.body.classList.add("sheet-open");
   const root = document.getElementById("sheet-root");
-  const handle = editor ? "" : `<div class="sheet-handle" aria-hidden="true"></div>`;
-  const klass = editor ? "sheet is-editor" : "sheet";
+  const handle = editor || more ? "" : `<div class="sheet-handle" aria-hidden="true"></div>`;
+  const klass = editor ? "sheet is-editor" : more ? "sheet is-more" : "sheet";
   root.innerHTML = `<div class="backdrop" data-action="close-sheet"></div><div class="${klass}" role="dialog" aria-modal="true" aria-labelledby="sheet-title">${handle}${html}</div>`;
   if (editor) pinEditorSheet();
-  else if (focusSelector !== false) {
+  else if (!more && focusSelector !== false) {
     const focus = root.querySelector(focusSelector || "[contenteditable], input, select, button");
     focus?.focus();
   }
@@ -1228,7 +1216,7 @@ function openMoreMenu() {
   const who = ui.account
     ? `<p class="signed-in-as">Signed in as ${escapeHtml(ui.account.name || ui.account.email)}</p><button type="button" class="btn btn-block menu-btn" data-action="sign-out">Sign out</button>`
     : "";
-  openSheet(`<h2 id="sheet-title">${escapeHtml(trip.name)}</h2>${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml(unseenIds)}<button type="button" class="btn btn-block" data-action="mark-seen">Mark all seen</button>${syncDetailsBlock()}<button type="button" class="btn btn-block" data-action="close-sheet">Close</button>`);
+  openSheet(`<div class="more-bar"><h2 id="sheet-title">${escapeHtml(trip.name)}</h2><button type="button" class="more-done" data-action="close-sheet">Done</button></div><div class="more-body">${who}<button type="button" class="btn btn-block menu-btn" data-action="edit-trip">Edit trip</button><button type="button" class="btn btn-block menu-btn" data-action="copy-trip">Copy trip as text</button><button type="button" class="btn btn-block menu-btn" data-action="export">Export backup</button><button type="button" class="btn btn-block menu-btn" data-action="import">Import backup</button><button type="button" class="btn btn-danger btn-block" data-action="ask-delete-trip">Delete trip</button>${changesHtml(unseenIds)}${syncDetailsBlock()}</div>`, false, { more: true });
   render();
 }
 
@@ -1249,20 +1237,25 @@ function syncDetailHtml() {
 }
 
 function changesHtml(unseenIds = new Set()) {
+  const preview = 15;
   const entries = [...(state.changeLog || [])].reverse();
   const undoable = latestUndoableChange(state.changeLog, state.items);
-  const rows = entries.map((entry) => {
+  const rows = entries.map((entry, index) => {
     const unseen = unseenIds.has(entry.id);
     const undo = undoable && undoable.id === entry.id
       ? `<button type="button" class="text-btn" data-action="undo-change" data-change-id="${escapeHtml(entry.id)}">Undo</button>`
       : "";
     const mark = unseen ? '<span class="unseen-dot" aria-hidden="true"></span>' : "";
-    return `<li class="${unseen ? "is-unseen" : ""}">${mark}<span class="change-text">${escapeHtml(formatChange(entry))}</span>${undo}</li>`;
+    const extra = index >= preview;
+    return `<li class="${unseen ? "is-unseen" : ""}${extra ? " is-extra" : ""}"${extra ? " hidden" : ""}>${mark}<span class="change-text">${escapeHtml(formatChange(entry))}</span>${undo}</li>`;
   }).join("");
   const body = rows
     ? `<ul class="change-log">${rows}</ul>`
     : `<p class="muted">No changes yet.</p>`;
-  return `<h3 class="change-heading">Recent changes</h3>${body}`;
+  const showAll = entries.length > preview
+    ? `<button type="button" class="text-btn show-all-changes" data-action="show-all-changes">Show all (${entries.length})</button>`
+    : "";
+  return `<div class="change-head"><h3 class="change-heading">Recent changes</h3><button type="button" class="text-btn" data-action="mark-seen">Mark all seen</button></div>${body}${showAll}`;
 }
 
 function formatChange(entry) {
@@ -1745,10 +1738,6 @@ function unseenForTrip(tripId) {
 
 function unseenCount(tripId) {
   return unseenForTrip(tripId).length;
-}
-
-function unseenForItem(tripId, itemId) {
-  return unseenForTrip(tripId).filter((entry) => entry.itemId === itemId);
 }
 
 function acknowledgeTrip(tripId) {

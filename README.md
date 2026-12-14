@@ -18,7 +18,7 @@ On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the ico
 
 Text fields (trip name, item title, place, address, map link, booking ref, notes, day place) are `contenteditable="plaintext-only"` blocks, not `<input>` or `<textarea>`. iOS Safari attaches AutoFill Contact and contact QuickType to real text inputs, and it ignores `autocomplete="off"` when the label says Name, Place, Address, or Location. Renaming those inputs to `db-f1` in v0.6.0 did not stop it. There is no `<form>`, and the fields have no `name` attribute. Only the field label text is split with a zero-width joiner, so it still reads as Name or Location. Buttons and sheet titles are ordinary text, with their spaces left intact. Return on a single-line field still saves. Dates and times stay native inputs. The keyboard's previous / next / done bar cannot be removed. Dictionary suggestions can still appear. On iPhone, AutoFill Contact is gone.
 
-The header shows `v0.7.3` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.7.4` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -40,7 +40,7 @@ The column heading is the date and day number, then that day's place on its own 
 
 ### Recent changes
 
-**More → Recent changes** lists the last 50 adds, edits, deletes, moves, and day-place edits. A line looks like `Mitch edited King Crab Safari · 5 min ago` or `Mitch moved Reine from Sun 20 to Mon 21 · 5 min ago`. Your own changes are not marked as new. Someone else's changes since you last opened Recent changes show a tag on the item (`Updated by Mitch` or `Added by Mitch`), a dot on More, a count on the trip, and a banner: `3 updates since you last opened · View`. **View** or **Mark all seen** clears them on this phone only. The list is included in Export backup and is still there after a reload.
+**More → Recent changes** lists the last 50 adds, edits, deletes, moves, and day-place edits. The sheet shows the latest 15, then **Show all**. A line looks like `Mitch edited King Crab Safari · 5 min ago` or `Mitch moved Reine from Sun 20 to Mon 21 · 5 min ago`. Your own changes are not marked as new. Someone else's changes since you last opened More show a dot on More and a count on the trip. Opening More, or **Mark all seen**, clears them on this phone only. **Done** at the top of More closes it. The list is included in Export backup and is still there after a reload.
 
 ### Items
 
@@ -157,7 +157,7 @@ The home-screen icon is a separate app with its own storage. iOS often opens the
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.7.3`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.7.4`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
 When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
 

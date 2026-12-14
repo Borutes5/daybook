@@ -461,7 +461,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.7.3") throw new Error(`version label is ${version}`);
+  if (version !== "v0.7.4") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -862,7 +862,7 @@ async function runPhone(page) {
   if ((await page.locator(".change-log [data-action='undo-change']").count()) !== 1) {
     throw new Error("recent changes should offer undo for the latest move only");
   }
-  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
 
   await page.evaluate(async () => {
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -999,7 +999,7 @@ async function runPhone(page) {
   await page.getByRole("button", { name: "More" }).click();
   await page.getByRole("heading", { name: "Recent changes" }).waitFor();
   if ((await page.locator(".change-log li").count()) < 1) throw new Error("change log did not survive reload");
-  await page.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
   if (await page.locator("[data-net]").getAttribute("data-online") !== "0") throw new Error("offline indicator did not flip");
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByText("Sample trip (example data)").waitFor();
@@ -1174,6 +1174,76 @@ async function runPhone(page) {
   if (landed.y < landed.top || landed.y > landed.top + 24) {
     throw new Error(`opened day scrolled to ${landed.y}, header is ${landed.top}`);
   }
+
+  await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("daybook");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const state = await new Promise((resolve, reject) => {
+      const request = db.transaction("kv", "readonly").objectStore("kv").get("state");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const trip = state.trips.find((entry) => entry.sample) || state.trips[0];
+    const item = state.items.find((entry) => entry.tripId === trip.id);
+    const changes = [];
+    for (let index = 0; index < 52; index += 1) {
+      changes.push({
+        id: `seed-change-${index}`,
+        at: Date.now() - (52 - index) * 1000,
+        title: `Seeded change ${index + 1}`,
+        fromDay: null,
+        toDay: item.day,
+        action: "edited",
+        itemId: item.id,
+        tripId: trip.id,
+        byName: "Mitch",
+        byUid: "mitch-uid",
+        positionsBefore: [],
+        positionsAfter: [],
+      });
+    }
+    state.changeLog = changes;
+    await new Promise((resolve, reject) => {
+      const request = db.transaction("kv", "readwrite").objectStore("kv").put(state, "state");
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  });
+  await page.reload();
+  await page.locator("[data-screen]").waitFor();
+  if (await page.locator("[data-screen='trip']").count()) {
+    await page.getByRole("button", { name: "Trips" }).click();
+  }
+  await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
+  if (await page.locator(".update-tag, .updates-banner").count()) {
+    throw new Error("update pills or the updates banner are still shown");
+  }
+  if (await page.getByText(/Updated by/).count()) throw new Error("Updated by text is still on the cards");
+  if (await page.locator(".more-btn .unseen-dot").count() !== 1) throw new Error("More dot is missing");
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("heading", { name: "Recent changes" }).waitFor();
+  const done = await page.getByRole("button", { name: "Done", exact: true }).boundingBox();
+  const sheet = await page.locator(".sheet.is-more").boundingBox();
+  const viewport = page.viewportSize();
+  if (!done || done.y < 0 || done.y + done.height > viewport.height || done.y > sheet.y + 8) {
+    throw new Error(`Done is not at the top of More: ${JSON.stringify(done)}`);
+  }
+  if (done.height < 44) throw new Error(`Done tap target is ${done.height}px`);
+  if (await page.locator(".more-body").evaluate((el) => el.scrollTop) !== 0) {
+    throw new Error("More body was scrolled before Done was checked");
+  }
+  if (await page.locator(".change-log li:visible").count() !== 15) {
+    throw new Error("Recent changes should show 15 entries first");
+  }
+  await page.getByRole("button", { name: "Show all (50)" }).click();
+  if (await page.locator(".change-log li:visible").count() !== 50) {
+    throw new Error("Show all did not reveal the saved changes");
+  }
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.locator(".sheet.is-more").waitFor({ state: "detached" });
 
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByRole("heading", { name: "Trips" }).waitFor();
