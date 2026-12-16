@@ -18,8 +18,12 @@ import {
   itemUpdateLabel,
   markItemSeenState,
   markTripSeenState,
+  itemWriteWins,
+  keptNewerEditTrace,
   mergeById,
   NORTHERN_LIGHTS_2026_LOCATIONS,
+  overlayOfflineItems,
+  resolveItemWrites,
   syncMode,
   unseenChangesForTrip,
 } from "../js/sync.js";
@@ -39,6 +43,7 @@ import {
 } from "../js/util.js";
 
 const root = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+let publishedBuild = "";
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -263,27 +268,113 @@ function checkModel() {
   assertUnit(syncMode({ online: true, listeners: { ...listeners, items: heard(false, true) } }) === "syncing", "pending write stays syncing");
   assertUnit(syncMode({ online: false, listeners }) === "offline", "offline wins");
   assertUnit(syncMode({ online: true, listeners: { trips: { seen: false, fromCache: true, pending: false } } }) === "syncing", "unseen listener stays syncing");
-  const lights = [{
+  const freshLights = [{
     id: "northern-lights-2026",
     name: "Northern Lights 2026",
     startDate: "2026-12-19",
     endDate: "2026-12-31",
+    dayLocations: {},
+  }];
+  assertUnit(applyNorthernLightsLocations(freshLights), "fills a copy that has no places yet");
+  assertUnit(freshLights[0].dayLocations["2026-12-26"] === "Lapland (glass cabin)", "26 Dec agreed place");
+  assertUnit(freshLights[0].dayLocations["2026-12-27"] === "Ranua → Kuusamo", "27 Dec agreed place");
+  assertUnit(freshLights[0].dayLocations["2026-12-19"] === "Singapore → Helsinki (overnight flight)", "missing place is filled");
+  const retired = Object.values(NORTHERN_LIGHTS_2026_LOCATIONS).filter((text) => (
+    text === "Lapland, Rovaniemi area" || text === "Ranua (glass igloo)"
+  ));
+  assertUnit(retired.length === 0, "old built-in places are gone");
+  assertUnit(!applyNorthernLightsLocations(freshLights), "second fill is a no-op");
+  const kept = normalizeState({ schemaVersion: 1, trips: freshLights, items: [] });
+  assertUnit(kept.trips[0].dayLocations["2026-12-19"] === "Singapore → Helsinki (overnight flight)", "filled places survive normalize");
+  delete kept.trips[0].dayLocations["2026-12-26"];
+  delete kept.trips[0].dayLocations["2026-12-27"];
+  const cleared = normalizeState({ schemaVersion: 1, trips: JSON.parse(JSON.stringify(kept.trips)), items: [] });
+  assertUnit(!applyNorthernLightsLocations(cleared.trips), "a cleared place is not filled again");
+  assertUnit(!cleared.trips[0].dayLocations["2026-12-26"] && !cleared.trips[0].dayLocations["2026-12-27"], "cleared days stay empty");
+  const partial = [{
+    id: "northern-lights-2026",
     dayLocations: { "2026-12-29": "Custom Helsinki" },
   }];
-  assertUnit(applyNorthernLightsLocations(lights), "fills missing northern lights places");
-  assertUnit(lights[0].dayLocations["2026-12-29"] === "Custom Helsinki", "existing place is kept");
-  assertUnit(lights[0].dayLocations["2026-12-19"] === "Singapore → Helsinki (overnight flight)", "missing place is filled");
-  assertUnit(!applyNorthernLightsLocations(lights), "second fill is a no-op");
-  const kept = normalizeState({ schemaVersion: 1, trips: lights, items: [] });
-  const lightsAgain = normalizeState({
-    schemaVersion: 1,
-    trips: [JSON.parse(JSON.stringify(kept.trips[0]))],
-    items: [],
-  });
-  const dropped = Object.keys(NORTHERN_LIGHTS_2026_LOCATIONS).filter((day) => (
-    lightsAgain.trips[0].dayLocations[day] !== (day === "2026-12-29" ? "Custom Helsinki" : NORTHERN_LIGHTS_2026_LOCATIONS[day])
-  ));
-  assertUnit(dropped.length === 0, `dayLocations dropped: ${dropped.join(",")}`);
+  assertUnit(!applyNorthernLightsLocations(partial), "a stored place means the one-time fill already happened");
+  assertUnit(partial[0].dayLocations["2026-12-29"] === "Custom Helsinki" && !partial[0].dayLocations["2026-12-19"], "custom place stays and blanks stay blank");
+  const baseItems = [
+    { id: "a", title: "Old", updatedAt: 100, tripId: "t" },
+    { id: "b", title: "Stay", updatedAt: 100, tripId: "t" },
+  ];
+  const conflicted = resolveItemWrites(
+    baseItems,
+    [
+      { id: "a", title: "Remote newer", updatedAt: 300, tripId: "t" },
+      { id: "b", title: "Stay", updatedAt: 100, tripId: "t" },
+    ],
+    [
+      { id: "a", title: "Local older", updatedAt: 200, tripId: "t" },
+      { id: "b", title: "Local other", updatedAt: 250, tripId: "t" },
+    ],
+  );
+  assertUnit(conflicted.lost.map((entry) => entry.id).join() === "a", "same-item older edit loses");
+  assertUnit(conflicted.items.find((item) => item.id === "a").title === "Remote newer", "newer remote item is kept");
+  assertUnit(conflicted.items.find((item) => item.id === "b").title === "Local other", "a different item still applies");
+  const mergedConflict = mergeById(
+    [
+      { id: "a", title: "Remote newer", updatedAt: 300, tripId: "t" },
+      { id: "b", title: "Stay", updatedAt: 100, tripId: "t" },
+    ],
+    baseItems,
+    conflicted.items,
+  );
+  const mergedTitles = mergedConflict.map((item) => `${item.id}:${item.title}`).sort().join();
+  assertUnit(mergedTitles === "a:Remote newer,b:Local other", `same-item merge was ${mergedTitles}`);
+  const split = resolveItemWrites(
+    baseItems,
+    [
+      { id: "a", title: "Remote newer", updatedAt: 300, tripId: "t" },
+      { id: "b", title: "Stay", updatedAt: 100, tripId: "t" },
+    ],
+    [
+      { id: "a", title: "Old", updatedAt: 100, tripId: "t" },
+      { id: "b", title: "Local other", updatedAt: 250, tripId: "t" },
+    ],
+  );
+  assertUnit(split.lost.length === 0, "editing a different item is not a loss");
+  const splitMerged = mergeById(
+    [
+      { id: "a", title: "Remote newer", updatedAt: 300, tripId: "t" },
+      { id: "b", title: "Stay", updatedAt: 100, tripId: "t" },
+    ],
+    baseItems,
+    split.items,
+  );
+  const splitTitles = splitMerged.map((item) => `${item.id}:${item.title}`).sort().join();
+  assertUnit(splitTitles === "a:Remote newer,b:Local other", `different items merged ${splitTitles}`);
+  const localNewer = resolveItemWrites(
+    [{ id: "a", title: "Old", updatedAt: 100, tripId: "t" }],
+    [{ id: "a", title: "Remote older", updatedAt: 150, tripId: "t" }],
+    [{ id: "a", title: "Local newer", updatedAt: 400, tripId: "t" }],
+  );
+  assertUnit(localNewer.lost.length === 0 && localNewer.items[0].title === "Local newer", "newer local edit wins");
+  assertUnit(itemWriteWins(
+    { id: "a", title: "Old", updatedAt: 100 },
+    { id: "a", title: "Remote", updatedAt: 500 },
+    { id: "a", title: "Local", updatedAt: 200 },
+  ) === "remote", "newer remote wins the write");
+  const trace = keptNewerEditTrace(conflicted.lost[0], 1000, 1);
+  const traceLine = formatChangeLine(trace, 1000);
+  assertUnit(traceLine === "Edited Local older (newer edit kept) · just now", `trace was ${traceLine}`);
+  const overlaid = overlayOfflineItems(
+    { items: [{ id: "a", title: "Remote newer", updatedAt: 300 }], changeLog: [] },
+    {
+      items: { a: { id: "a", title: "Offline", updatedAt: 200 } },
+      changes: [{ id: "c-off", itemId: "a", title: "Offline", action: "edited", at: 200 }],
+    },
+  );
+  assertUnit(overlaid.dropped.length === 1 && overlaid.state.items[0].title === "Remote newer", "offline edit does not cover a newer remote item");
+  const overlaidWin = overlayOfflineItems(
+    { items: [{ id: "a", title: "Old", updatedAt: 100 }, { id: "b", title: "Other", updatedAt: 100 }], changeLog: [] },
+    { items: { a: { id: "a", title: "Offline", updatedAt: 200 } }, changes: [] },
+  );
+  assertUnit(overlaidWin.state.items.find((item) => item.id === "a").title === "Offline", "offline edit stays when it is newer");
+  assertUnit(overlaidWin.state.items.find((item) => item.id === "b").title === "Other", "offline overlay leaves other items");
   const blank = { dayLocations: { "2026-12-22": "   " } };
   assertUnit(fillMissingDayLocations(blank, { "2026-12-22": "Lofoten Islands", "2026-12-30": "Helsinki" }), "blank place is missing");
   assertUnit(blank.dayLocations["2026-12-22"] === "Lofoten Islands" && blank.dayLocations["2026-12-30"] === "Helsinki", "blank key filled");
@@ -301,10 +392,18 @@ function startServer() {
           res.writeHead(403).end();
           return;
         }
-        const body = await readFile(full);
+        let body = await readFile(full);
+        if (publishedBuild && [".js", ".html"].includes(extname(full))) {
+          let text = body.toString("utf8");
+          if (full.endsWith("/sw.js")) text = text.replaceAll("daybook-v0.8", `daybook-v${publishedBuild}`);
+          if (full.endsWith("/js/util.js")) text = text.replace('APP_VERSION = "0.8"', `APP_VERSION = "${publishedBuild}"`);
+          if (full.endsWith("/index.html")) text = text.replaceAll(">v0.8<", `>v${publishedBuild}<`);
+          body = Buffer.from(text);
+        }
+        const cacheControl = full.endsWith("/sw.js") ? "max-age=600" : "no-cache";
         res.writeHead(200, {
           "content-type": MIME[extname(full)] || "application/octet-stream",
-          "cache-control": "no-cache",
+          "cache-control": cacheControl,
         });
         res.end(body);
       } catch {
@@ -461,7 +560,7 @@ async function runPhone(page) {
   await page.screenshot({ path: "/tmp/daybook-phone-trips.png" });
 
   const version = await page.locator(".version").innerText();
-  if (version !== "v0.7.4") throw new Error(`version label is ${version}`);
+  if (version !== "v0.8") throw new Error(`version label is ${version}`);
   if (await page.locator("[data-net]").getAttribute("data-online") !== "1") throw new Error("expected online");
   if (await page.locator('meta[name="apple-mobile-web-app-capable"]').getAttribute("content") !== "yes") {
     throw new Error("missing apple-mobile-web-app-capable");
@@ -962,6 +1061,8 @@ async function runPhone(page) {
   await page.locator("#q7e").fill("2027-01-16");
   await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
   await page.getByText("Thu 14 Jan").waitFor();
+  if (await page.locator("section.day.is-expanded").count()) throw new Error("a trip outside today opened a day");
+  if (await page.evaluate(() => window.scrollY) > 2) throw new Error("a trip outside today did not open at the top");
   await page.getByText("Sat 16 Jan").waitFor();
   await page.getByText("Day 3").waitFor();
   if (await page.getByText("Day 4").count()) throw new Error("an extra day was generated");
@@ -1083,6 +1184,9 @@ async function runPhone(page) {
   if (columnTint.today !== columnTint.other) throw new Error(`today column is tinted: ${columnTint.today} vs ${columnTint.other}`);
   await page.getByRole("tab", { name: "Overview" }).click();
   const todayCard = page.locator('section.day[data-today="1"]');
+  if (await todayCard.getAttribute("data-expanded") === "1") {
+    await todayCard.locator(".day-toggle").click();
+  }
   const otherCard = page.locator('section.day[data-today="0"]').first();
   const closed = await page.evaluate(() => {
     const today = document.querySelector('section.day[data-today="1"]');
@@ -1247,6 +1351,7 @@ async function runPhone(page) {
 
   await page.getByRole("button", { name: "Trips" }).click();
   await page.getByRole("heading", { name: "Trips" }).waitFor();
+  await checkV08(page, true);
 }
 
 async function runTablet(page) {
@@ -1269,6 +1374,191 @@ async function runTablet(page) {
   if (await columnOf(page, "sample-flight") !== "2026-12-07") {
     throw new Error(`iPad drag failed, flight is on ${await columnOf(page, "sample-flight")}`);
   }
+  await checkV08(page, false);
+}
+
+function isoOffset(offset) {
+  const next = new Date();
+  next.setDate(next.getDate() + offset);
+  const month = String(next.getMonth() + 1).padStart(2, "0");
+  const day = String(next.getDate()).padStart(2, "0");
+  return `${next.getFullYear()}-${month}-${day}`;
+}
+
+async function checkV08(page, shots) {
+  if (await page.locator("[data-screen='trip']").count()) {
+    await page.getByRole("button", { name: "Trips" }).click();
+  }
+  await page.getByRole("heading", { name: "Trips" }).waitFor();
+  await page.getByRole("button", { name: "New trip" }).click();
+  await page.locator("#q7n").fill("Open on today");
+  const today = isoOffset(0);
+  await page.locator("#q7s").fill(isoOffset(-12));
+  await page.locator("#q7e").fill(isoOffset(25));
+  await page.locator("[data-sheet='trip'] [data-action='save-trip']").click();
+  await page.getByRole("heading", { name: "Open on today" }).waitFor();
+  const placed = await page.evaluate((day) => {
+    const header = document.querySelector(".top").getBoundingClientRect().height;
+    const section = document.querySelector(`section.day[data-day="${day}"]`);
+    const first = document.querySelector("section.day");
+    return {
+      expanded: section?.dataset.expanded || "",
+      todayFlag: section?.dataset.today || "",
+      y: section ? section.getBoundingClientRect().top : -1,
+      header,
+      firstDay: first?.dataset.day || "",
+      firstY: first ? first.getBoundingClientRect().top : 0,
+      days: document.querySelectorAll("section.day").length,
+      scrollY: window.scrollY,
+      scrollH: document.documentElement.scrollHeight,
+      innerH: window.innerHeight,
+    };
+  }, today);
+  if (placed.expanded !== "1" || placed.todayFlag !== "1") {
+    throw new Error(`today did not open expanded: ${JSON.stringify(placed)}`);
+  }
+  if (placed.y < placed.header - 1 || placed.y > placed.header + 24) {
+    throw new Error(`today opened at ${placed.y}, header is ${placed.header}, detail ${JSON.stringify(placed)}`);
+  }
+  if (placed.firstDay === today) throw new Error("the fixture starts on today, so past days are not covered");
+  if (placed.firstY > -20) throw new Error("past days are still on screen");
+  if (shots) {
+    await page.waitForFunction(() => !document.getElementById("toast")?.classList.contains("show"));
+    await page.screenshot({ path: "/opt/cursor/artifacts/daybook-open-today.png" });
+  }
+
+  const other = isoOffset(-1);
+  await page.locator(`section[data-day="${other}"] .day-toggle`).click();
+  const toggled = await page.evaluate((day) => {
+    const header = document.querySelector(".top").getBoundingClientRect().height;
+    const section = document.querySelector(`section.day[data-day="${day}"]`);
+    return { expanded: section?.dataset.expanded, y: section.getBoundingClientRect().top, header };
+  }, other);
+  if (toggled.expanded !== "1" || toggled.y < toggled.header - 1 || toggled.y > toggled.header + 24) {
+    throw new Error(`opening a day no longer sits under the bar: ${JSON.stringify(toggled)}`);
+  }
+  await page.locator(`section[data-day="${today}"] .day-toggle`).click();
+
+  await page.locator(`section[data-day="${today}"] [data-action="add-item"]`).click();
+  await page.locator("#q4t").fill("First stop");
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor").waitFor({ state: "detached" });
+  await page.locator(`section[data-day="${today}"] [data-action="add-item"]`).click();
+  await page.locator("#q4t").fill("Second stop");
+  await page.locator(".sheet.is-editor [data-action='save-item']").click();
+  await page.locator(".sheet.is-editor").waitFor({ state: "detached" });
+  const before = await page.locator(`section[data-day="${today}"] .detail h3`).allInnerTexts();
+  if (before.join("|") !== "First stop|Second stop") throw new Error(`day order before delete was ${before.join("|")}`);
+  await page.locator(`section[data-day="${today}"] .detail`, { hasText: "First stop" }).getByRole("button", { name: "Edit" }).click();
+  await page.getByRole("button", { name: "Delete item" }).click();
+  await page.locator("[data-action='confirm-delete-item']").click();
+  await page.getByRole("heading", { name: "First stop" }).waitFor({ state: "detached" });
+  await page.getByRole("status").getByRole("button", { name: "Undo" }).waitFor();
+  if (shots) {
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: "/opt/cursor/artifacts/daybook-delete-undo.png" });
+  }
+  await page.getByRole("status").getByRole("button", { name: "Undo" }).click();
+  await page.getByRole("heading", { name: "First stop" }).waitFor();
+  const after = await page.locator(`section[data-day="${today}"] .detail h3`).allInnerTexts();
+  if (after.join("|") !== "First stop|Second stop") throw new Error(`undo did not restore order: ${after.join("|")}`);
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByText(/Deleted First stop/).first().waitFor();
+  await page.getByText(/Added First stop/).first().waitFor();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.id = "test-sign-out";
+    button.dataset.action = "sign-out";
+    button.textContent = "Sign out";
+    document.body.appendChild(button);
+  });
+  await page.waitForFunction(() => !document.getElementById("toast")?.classList.contains("show"));
+  await page.locator("#test-sign-out").click();
+  await page.getByRole("heading", { name: "Sign out?" }).waitFor();
+  await assertSheetCopy(page, ["Sign out?", "Sign out", "Cancel"]);
+  if (shots) {
+    await page.waitForTimeout(200);
+    await page.screenshot({ path: "/opt/cursor/artifacts/daybook-sign-out.png" });
+  }
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.locator(".sheet").waitFor({ state: "detached" });
+  await page.getByRole("heading", { name: "Open on today" }).waitFor();
+  if (shots) {
+    await page.locator("#test-sign-out").click();
+    await page.locator("[data-action='confirm-sign-out']").click();
+    await page.locator("[data-screen='gate']").waitFor();
+    await page.getByRole("button", { name: "Use on this device only" }).click();
+    await page.locator("[data-screen='gate']").waitFor({ state: "detached" });
+  }
+  if (await page.locator("[data-screen='trip']").count()) {
+    await page.getByRole("button", { name: "Trips" }).click();
+  }
+  await page.getByRole("heading", { name: "Trips" }).waitFor();
+  await page.locator("#test-sign-out").evaluate((node) => node.remove()).catch(() => {});
+}
+
+async function settleVersion(page, label) {
+  await page.waitForFunction((expected) => {
+    const badge = document.querySelector(".version");
+    return badge && badge.textContent === expected && document.querySelector("[data-screen]");
+  }, label, { timeout: 20000 });
+}
+
+async function checkAppUpdate(page) {
+  await waitForApp(page);
+  if ((await page.locator(".version").innerText()) !== "v0.8") {
+    throw new Error(`update fixture did not start on v0.8 (${await page.locator(".version").innerText()})`);
+  }
+  publishedBuild = "0.8.1";
+  let navs = 0;
+  const countNav = () => { navs += 1; };
+  page.on("framenavigated", countNav);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await settleVersion(page, "v0.8.1");
+  page.off("framenavigated", countNav);
+  if (navs !== 1) throw new Error(`opening onto a new build reloaded ${navs} times`);
+
+  await page.getByRole("button", { name: /Sample trip \(example data\)/ }).click();
+  await page.locator('[data-day="2026-12-05"] [data-action="add-item"]').click();
+  await page.locator("#q4t").fill("Unsaved update");
+  publishedBuild = "0.8.2";
+  navs = 0;
+  page.on("framenavigated", countNav);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForFunction(async () => {
+    const controller = navigator.serviceWorker.controller;
+    if (!controller) return false;
+    const cache = await new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const timer = setTimeout(() => resolve(""), 800);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timer);
+        resolve(event.data?.cache || "");
+      };
+      try {
+        controller.postMessage({ type: "daybook-version" }, [channel.port2]);
+      } catch {
+        clearTimeout(timer);
+        resolve("");
+      }
+    });
+    return cache === "daybook-v0.8.2";
+  }, null, { timeout: 20000 });
+  if (navs !== 0) throw new Error("the app reloaded while an edit was open");
+  if ((await page.locator(".version").innerText()) !== "v0.8.1") {
+    throw new Error("the visible build changed while an edit was open");
+  }
+  if ((await page.locator("#q4t").innerText()) !== "Unsaved update") {
+    throw new Error("unsaved text was cleared while an update waited");
+  }
+  await page.locator("[data-action='cancel-item']").click();
+  await page.locator("[data-action='discard-item']").click();
+  await settleVersion(page, "v0.8.2");
+  page.off("framenavigated", countNav);
+  if (navs !== 1) throw new Error(`reload after the edit closed ran ${navs} times`);
+  publishedBuild = "";
 }
 
 async function main() {
@@ -1295,7 +1585,10 @@ async function main() {
     await runPhone(phonePage);
     await phonePage.emulateMedia({ colorScheme: "dark" });
     await phonePage.reload();
-    await phonePage.getByRole("heading", { name: "Trips" }).waitFor();
+    await phonePage.getByRole("heading", { name: "Trips" }).waitFor({ timeout: 15000 }).catch(async (error) => {
+      const text = await phonePage.locator("body").innerText().catch(() => "");
+      throw new Error(`${error.message}\nPAGE:\n${text.slice(0, 900)}`);
+    });
     await phonePage.screenshot({ path: "/tmp/daybook-phone-dark.png" });
     await phone.close();
 
@@ -1309,6 +1602,20 @@ async function main() {
     await tabletPage.goto(origin);
     await runTablet(tabletPage);
     await tablet.close();
+
+    for (const size of [{ width: 430, height: 932 }, { width: 820, height: 1180 }]) {
+      publishedBuild = "";
+      const updateContext = await browser.newContext({
+        viewport: size,
+        deviceScaleFactor: 2,
+        hasTouch: true,
+      });
+      const updatePage = await updateContext.newPage();
+      track(updatePage, errors, external);
+      await updatePage.goto(origin);
+      await checkAppUpdate(updatePage);
+      await updateContext.close();
+    }
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

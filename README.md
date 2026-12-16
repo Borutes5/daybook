@@ -18,7 +18,7 @@ On iPhone: Safari → Share → Add to Home Screen. The name is Daybook, the ico
 
 Text fields (trip name, item title, place, address, map link, booking ref, notes, day place) are `contenteditable="plaintext-only"` blocks, not `<input>` or `<textarea>`. iOS Safari attaches AutoFill Contact and contact QuickType to real text inputs, and it ignores `autocomplete="off"` when the label says Name, Place, Address, or Location. Renaming those inputs to `db-f1` in v0.6.0 did not stop it. There is no `<form>`, and the fields have no `name` attribute. Only the field label text is split with a zero-width joiner, so it still reads as Name or Location. Buttons and sheet titles are ordinary text, with their spaces left intact. Return on a single-line field still saves. Dates and times stay native inputs. The keyboard's previous / next / done bar cannot be removed. Dictionary suggestions can still appear. On iPhone, AutoFill Contact is gone.
 
-The header shows `v0.7.4` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
+The header shows `v0.8` and `Synced`, `Syncing...`, `Offline - changes will sync`, or `Signed out`.
 
 ### Trips
 
@@ -28,13 +28,13 @@ The trip named **Sample trip (example data)** is fake. It is there so the screen
 
 ### Overview and board
 
-Overview is the default. A row looks like `Sat 19 Dec` with `Day 1` beside it, and lists each item as a time and a title. The time column stays reserved when an item has no time, so the titles line up. If that day has a place, it sits on the next line in grey. Open the day and tap that line, or Edit location, to change it. Tap the date to open the notes, booking ref, and map buttons. Tap the date again to close it. The open day has a green edge and a slightly different card colour, and its heading sticks under the app header while you scroll, inside the rounded edge. Today, while closed, keeps the Today pill and a bar along the left, on the usual card colour. An open day that is also today keeps the pill and uses the open-day edge, without the left bar. While a trip is in progress, today is scrolled into view. A long-press on a day or an item row does not select the text. Notes inside an open day still do.
+Overview is the default. A row looks like `Sat 19 Dec` with `Day 1` beside it, and lists each item as a time and a title. The time column stays reserved when an item has no time, so the titles line up. If that day has a place, it sits on the next line in grey. Open the day and tap that line, or Edit location, to change it. Tap the date to open the notes, booking ref, and map buttons. Tap the date again to close it. The open day has a green edge and a slightly different card colour, and its heading sticks under the app header while you scroll, inside the rounded edge. Today, while closed, keeps the Today pill and a bar along the left, on the usual card colour. An open day that is also today keeps the pill and uses the open-day edge, without the left bar. Opening a trip while today falls inside its dates expands today and scrolls that day to sit just under the top bar. Opening or closing a day still keeps that day under the top bar. Outside the trip dates, the list opens at the top. A long-press on a day or an item row does not select the text. Notes inside an open day still do.
 
 Board is one column per day, plus **Ideas / Parking lot** for items with no day. The board starts locked, so a long-press or a sideways swipe does not pick up a card. A tap still opens the item. Tap **Arrange**, then hold a card to drag it. Tap **Done** when finished. The (i) button explains that. Undo is on the message right after a move, and the latest move can also be undone from More.
 
 **Arrange** unlocks dragging. The button then reads **Done**, the cards pick up a highlight, and the banner says `Arranging - hold a card to drag`. Hold a card still for about half a second. It lifts, and you can drop it on any day or on Ideas, including between other cards. Holding near the left or right edge scrolls the board. Holding near the top or bottom of a column scrolls that column. The page itself does not scroll while a card is lifted. If your finger moves before the hold finishes, the board scrolls and the card stays put. **Done**, leaving the board, or leaving the trip locks it again. To move an item without dragging, open it and change the day.
 
-After a drop, a toast stays for about six seconds: `Moved <title> to <day> · Undo`. Undo puts that card back on the same day, in the same order.
+After a drop, a toast stays for about six seconds: `Moved <title> to <day> · Undo`. Undo puts that card back on the same day, in the same order. Deleting a card shows the same kind of Undo. It puts the card back on that day, in the same position, and the restore is saved with the other recent changes.
 
 The column heading is the date and day number, then that day's place on its own line (`Add location` when it is empty). Tap the date or that line to set or clear it. The share icon copies the day. A place can be about 80 characters. A new trip with nothing on it shows a short tip under the title until the first item is added. An empty day says to tap + .
 
@@ -153,13 +153,13 @@ In Safari itself, the Google window is the reliable path. If the window is block
 
 The home-screen icon is a separate app with its own storage. iOS often opens the Google account chooser in Safari, and that window cannot hand the result back to the icon. If the icon stays signed out, open `https://borutes5.github.io/daybook/` in Safari and sign in there. Use the icon only after a sign-in that finishes inside it. Adding the icon does not copy the Firebase session out of Safari, because that session is not a cookie.
 
-**More** shows "Signed in as <name>" and Sign out. The name on a change is the Google display name's first word, or the part of the email before `@`.
+**More** shows "Signed in as <name>" and Sign out. Sign out asks first. Cancel leaves you signed in. The name on a change is the Google display name's first word, or the part of the email before `@`.
 
 ## Offline shell
 
-`sw.js` caches the app shell (`daybook-v0.7.4`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
+`sw.js` caches the app shell (`daybook-v0.8`), including the vendored Firebase scripts in `vendor/firebase/`. After the first online open, Daybook loads with no network. Opening the app, or bringing it back to the front, checks for a published build and reloads onto it. It waits if an edit sheet is open. Signed in, the header says `Synced` only after each of trips, items, and changes has a server snapshot with no pending writes. An empty collection counts. Offline, it says `Offline - changes will sync`. **More → Sync details** lists each listener.
 
-When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell.
+When you change HTML, CSS, or JS, change the `CACHE` name in `sw.js` or the phone can keep the previous shell. GitHub Pages caches `sw.js` for about ten minutes. Daybook revalidates that file when it is opened so a new build is not stuck behind that cache.
 
 ## Icons
 

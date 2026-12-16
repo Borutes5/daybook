@@ -21,13 +21,24 @@ import {
   memoryLocalCache,
   onSnapshot,
   persistentLocalCache,
+  runTransaction,
   waitForPendingWrites,
   writeBatch,
 } from "../vendor/firebase/firebase-firestore.js";
 import { normalize } from "./storage.js";
-import { diffById, firstNameFromAccount, householdPaths, mergeById, syncMode } from "./sync.js";
+import {
+  diffById,
+  firstNameFromAccount,
+  householdPaths,
+  itemWriteWins,
+  keptNewerEditTrace,
+  mergeById,
+  overlayOfflineItems,
+  syncMode,
+} from "./sync.js";
 
 const BATCH_LIMIT = 400;
+const OUTBOX_KEY = "daybook-offline-items";
 
 function fail(code, message) {
   const error = new Error(message);
@@ -100,7 +111,10 @@ export async function createFirebaseAdapter(config) {
   await waitForUser(auth);
 
   let serverState = null;
+  let remoteSnapshot = null;
   let knownChangeIds = [];
+  let flushing = null;
+  let notingDrops = false;
   let dataListener = null;
   let syncListener = null;
   let unsubs = [];
@@ -157,7 +171,9 @@ export async function createFirebaseAdapter(config) {
   }
 
   function publish() {
-    serverState = assembled();
+    remoteSnapshot = assembled();
+    const over = overlayOfflineItems(remoteSnapshot, readOutbox());
+    serverState = normalize(over.state);
     if (readyResolve) {
       readyResolve(serverState);
       readyResolve = null;
@@ -165,6 +181,8 @@ export async function createFirebaseAdapter(config) {
     }
     emitSync();
     if (dataListener) dataListener(serverState);
+    if (over.dropped.length) noteDrops(over.dropped);
+    void flushOutbox();
   }
 
   function watch() {
@@ -219,13 +237,217 @@ export async function createFirebaseAdapter(config) {
     buckets.trips = null;
     buckets.items = null;
     buckets.changes = null;
+    remoteSnapshot = null;
     resetListeners();
     ready = null;
     readyResolve = null;
     readyReject = null;
   }
 
-  async function writeDiff(base, desired) {
+  function readOutbox() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(OUTBOX_KEY) || "{}");
+      const items = raw?.items && typeof raw.items === "object" && !Array.isArray(raw.items) ? raw.items : {};
+      const changes = Array.isArray(raw?.changes) ? raw.changes : [];
+      return { items, changes };
+    } catch {
+      return { items: {}, changes: [] };
+    }
+  }
+
+  function writeOutbox(outbox) {
+    try {
+      const items = outbox?.items || {};
+      const changes = outbox?.changes || [];
+      if (!Object.keys(items).length && !changes.length) localStorage.removeItem(OUTBOX_KEY);
+      else localStorage.setItem(OUTBOX_KEY, JSON.stringify({ items, changes }));
+    } catch {
+      /* Private mode can refuse. The open page still holds the edit. */
+    }
+  }
+
+  function pruneOutbox(desired) {
+    const outbox = readOutbox();
+    const keep = new Set((desired.items || []).map((item) => item.id));
+    let changed = false;
+    for (const id of Object.keys(outbox.items)) {
+      if (!keep.has(id)) {
+        delete outbox.items[id];
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    outbox.changes = outbox.changes.filter((change) => outbox.items[change.itemId]);
+    writeOutbox(outbox);
+  }
+
+  function parkItems(base, desired, items) {
+    if (!items.length) return;
+    const outbox = readOutbox();
+    const ids = new Set(items.map((item) => item.id));
+    for (const item of items) outbox.items[item.id] = plain(item);
+    const known = new Set((base.changeLog || []).map((entry) => entry.id));
+    for (const change of desired.changeLog || []) {
+      if (!ids.has(change.itemId) || known.has(change.id)) continue;
+      if (!outbox.changes.some((entry) => entry.id === change.id)) outbox.changes.push(plain(change));
+    }
+    writeOutbox(outbox);
+  }
+
+  function applyLost(base, desired, lost) {
+    const lostIds = new Set(lost.map((entry) => entry.id));
+    const remotes = new Map(lost.map((entry) => [entry.id, entry.remote]));
+    const known = new Set((base.changeLog || []).map((entry) => entry.id));
+    const changeLog = (desired.changeLog || []).filter((entry) => !lostIds.has(entry.itemId) || known.has(entry.id));
+    const now = Date.now();
+    lost.forEach((entry, index) => changeLog.push(keptNewerEditTrace(entry, now, index)));
+    const items = (desired.items || []).map((item) => remotes.get(item.id) || item);
+    return normalize({ ...desired, items, changeLog });
+  }
+
+  function stripPending(base, desired, pending) {
+    const baseItems = new Map((base.items || []).map((item) => [item.id, item]));
+    const items = [];
+    for (const item of desired.items || []) {
+      if (!pending.has(item.id)) {
+        items.push(item);
+        continue;
+      }
+      if (baseItems.has(item.id)) items.push(baseItems.get(item.id));
+    }
+    const known = new Set((base.changeLog || []).map((entry) => entry.id));
+    const changeLog = (desired.changeLog || []).filter((entry) => !pending.has(entry.itemId) || known.has(entry.id));
+    return normalize({ ...desired, items, changeLog });
+  }
+
+  function offlineWriteError(error) {
+    const code = String(error?.code || "");
+    return !onlineNow() || code === "unavailable" || code === "deadline-exceeded";
+  }
+
+  async function commitOneItem(baseItem, item) {
+    if (!onlineNow()) return { win: "pending" };
+    const ref = doc(db, paths.items, item.id);
+    try {
+      return await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        const remote = snap.exists() ? { ...snap.data(), id: item.id } : null;
+        const winner = itemWriteWins(baseItem, remote, item);
+        if (winner === "remote" && remote) return { win: "remote", remote };
+        if (winner === "same") return { win: "same", remote };
+        tx.set(ref, plain(item));
+        return { win: "local", remote };
+      });
+    } catch (error) {
+      if (offlineWriteError(error)) return { win: "pending" };
+      throw error;
+    }
+  }
+
+  async function writeDocs(name, entries) {
+    const docs = entries.filter((entry) => entry && entry.id);
+    for (let index = 0; index < docs.length; index += BATCH_LIMIT) {
+      const batch = writeBatch(db);
+      for (const entry of docs.slice(index, index + BATCH_LIMIT)) {
+        batch.set(doc(db, paths[name], entry.id), plain(entry));
+      }
+      await batch.commit();
+    }
+  }
+
+  function noteDrops(dropped) {
+    if (!dropped.length || notingDrops) return;
+    const outbox = readOutbox();
+    const traces = [];
+    const now = Date.now();
+    dropped.forEach((entry, index) => {
+      if (!outbox.items[entry.id]) return;
+      delete outbox.items[entry.id];
+      traces.push(keptNewerEditTrace(entry, now, index));
+    });
+    if (!traces.length) return;
+    const lostIds = new Set(traces.map((entry) => entry.itemId));
+    outbox.changes = outbox.changes.filter((change) => !lostIds.has(change.itemId));
+    if (!onlineNow()) outbox.changes.push(...traces);
+    writeOutbox(outbox);
+    if (serverState) {
+      const seen = new Set((serverState.changeLog || []).map((entry) => entry.id));
+      const changeLog = (serverState.changeLog || []).slice();
+      for (const trace of traces) if (!seen.has(trace.id)) changeLog.push(trace);
+      serverState = normalize({ ...serverState, changeLog });
+      if (dataListener) dataListener(serverState);
+    }
+    if (onlineNow()) {
+      notingDrops = true;
+      writeDocs("changes", traces).catch((error) => {
+        lastError = String(error?.code || "write-failed");
+        emitSync();
+      }).finally(() => {
+        notingDrops = false;
+      });
+    }
+  }
+
+  function flushOutbox() {
+    if (flushing || !onlineNow() || !auth.currentUser) return flushing || Promise.resolve();
+    const outbox = readOutbox();
+    const ids = Object.keys(outbox.items || {});
+    if (!ids.length && !(outbox.changes || []).length) return Promise.resolve();
+    flushing = (async () => {
+      const lost = [];
+      const still = {};
+      const now = Date.now();
+      for (const id of ids) {
+        const item = outbox.items[id];
+        const result = await commitOneItem(null, item);
+        if (result.win === "pending") {
+          still[id] = item;
+          continue;
+        }
+        if (result.win === "remote") {
+          lost.push({
+            id,
+            title: item.title,
+            local: item,
+            remote: result.remote,
+          });
+        }
+      }
+      const lostIds = new Set(lost.map((entry) => entry.id));
+      const keptChanges = [];
+      const writtenChanges = [];
+      for (const change of outbox.changes || []) {
+        if (still[change.itemId]) {
+          keptChanges.push(change);
+          continue;
+        }
+        if (lostIds.has(change.itemId)) continue;
+        writtenChanges.push(change);
+      }
+      lost.forEach((entry, index) => writtenChanges.push(keptNewerEditTrace(entry, now, index)));
+      writeOutbox({ items: still, changes: keptChanges });
+      if (writtenChanges.length && onlineNow()) await writeDocs("changes", writtenChanges);
+      if (serverState && (lost.length || writtenChanges.length)) {
+        const map = new Map(serverState.items.map((item) => [item.id, item]));
+        for (const entry of lost) if (entry.remote) map.set(entry.id, entry.remote);
+        const seen = new Set(serverState.changeLog.map((entry) => entry.id));
+        const changeLog = serverState.changeLog.slice();
+        for (const change of writtenChanges) if (!seen.has(change.id)) changeLog.push(change);
+        serverState = normalize({ ...serverState, items: [...map.values()], changeLog });
+        if (dataListener) dataListener(serverState);
+      }
+    })().catch((error) => {
+      if (!offlineWriteError(error)) {
+        lastError = String(error?.code || "write-failed");
+        emitSync();
+      }
+    }).finally(() => {
+      flushing = null;
+    });
+    return flushing;
+  }
+
+  async function writeDiff(base, desired, skipItemIds = new Set()) {
     const groups = [
       ["trips", diffById(base.trips, desired.trips)],
       ["items", diffById(base.items, desired.items)],
@@ -234,6 +456,7 @@ export async function createFirebaseAdapter(config) {
     const ops = [];
     for (const [name, diff] of groups) {
       for (const entry of diff.upserts) {
+        if (name === "items" && skipItemIds.has(entry.id)) continue;
         ops.push({ kind: "set", ref: doc(db, paths[name], entry.id), data: plain(entry) });
       }
       for (const id of diff.deletes) {
@@ -293,7 +516,10 @@ export async function createFirebaseAdapter(config) {
   }
 
   if (typeof window !== "undefined") {
-    window.addEventListener("online", emitSync);
+    window.addEventListener("online", () => {
+      emitSync();
+      void flushOutbox();
+    });
     window.addEventListener("offline", emitSync);
   }
 
@@ -323,6 +549,7 @@ export async function createFirebaseAdapter(config) {
     async signOut() {
       stop();
       serverState = null;
+      remoteSnapshot = null;
       await firebaseSignOut(auth);
       emitSync();
     },
@@ -330,7 +557,8 @@ export async function createFirebaseAdapter(config) {
       if (!auth.currentUser) throw fail("auth-required", "Sign in required");
       try {
         const state = await watch();
-        return state || emptyState();
+        await flushOutbox();
+        return serverState || state || emptyState();
       } catch (error) {
         throw mapError(error);
       }
@@ -338,25 +566,65 @@ export async function createFirebaseAdapter(config) {
     async save(next) {
       if (!auth.currentUser) throw fail("auth-required", "Sign in required");
       const desired = normalize(next);
-      const base = serverState || emptyState();
       try {
         if (!unsubs.length) await watch();
-        api.saveSynced = await writeDiff(base, desired);
       } catch (error) {
         throw mapError(error);
       }
-      const current = serverState || base;
-      const merged = normalize({
-        schemaVersion: 1,
-        seeded: true,
-        trips: mergeById(current.trips, base.trips, desired.trips),
-        items: mergeById(current.items, base.items, desired.items),
-        changeLog: mergeById(current.changeLog, base.changeLog, desired.changeLog)
-          .sort((a, b) => a.at - b.at || String(a.id).localeCompare(String(b.id))),
-      });
-      serverState = merged;
-      emitSync();
-      return merged;
+      const base = remoteSnapshot || serverState || emptyState();
+      pruneOutbox(desired);
+      const itemDiff = diffById(base.items, desired.items);
+      const lost = [];
+      const pending = new Set();
+      const handled = new Set();
+      try {
+        if (!onlineNow()) {
+          parkItems(base, desired, itemDiff.upserts);
+          for (const item of itemDiff.upserts) pending.add(item.id);
+        } else {
+          for (const item of itemDiff.upserts) {
+            const prior = base.items.find((entry) => entry.id === item.id) || null;
+            const result = await commitOneItem(prior, item);
+            handled.add(item.id);
+            if (result.win === "pending") {
+              parkItems(base, desired, [item]);
+              pending.add(item.id);
+              continue;
+            }
+            if (result.win === "remote") {
+              lost.push({
+                id: item.id,
+                title: item.title,
+                local: item,
+                remote: result.remote,
+              });
+            }
+          }
+        }
+        let working = desired;
+        if (lost.length) working = applyLost(base, working, lost);
+        if (pending.size) working = stripPending(base, working, pending);
+        const skip = new Set([...handled, ...pending, ...lost.map((entry) => entry.id)]);
+        api.saveSynced = pending.size ? false : await writeDiff(base, working, skip);
+        const current = remoteSnapshot || base;
+        const merged = normalize({
+          schemaVersion: 1,
+          seeded: true,
+          trips: mergeById(current.trips, base.trips, working.trips),
+          items: mergeById(current.items, base.items, working.items),
+          changeLog: mergeById(current.changeLog, base.changeLog, working.changeLog)
+            .sort((a, b) => a.at - b.at || String(a.id).localeCompare(String(b.id))),
+        });
+        const remotes = new Map(lost.map((entry) => [entry.id, entry.remote]));
+        const items = merged.items.map((item) => remotes.get(item.id) || item);
+        const over = overlayOfflineItems(normalize({ ...merged, items }), readOutbox());
+        serverState = normalize(over.state);
+        if (over.dropped.length) noteDrops(over.dropped);
+        emitSync();
+        return serverState;
+      } catch (error) {
+        throw mapError(error);
+      }
     },
     subscribe(listener) {
       dataListener = listener;
