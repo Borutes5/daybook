@@ -76,8 +76,8 @@ export const NORTHERN_LIGHTS_2026_LOCATIONS = {
   "2026-12-23": "Lofoten → Narvik",
   "2026-12-24": "Narvik → Abisko → Lapland",
   "2026-12-25": "Lapland (Christmas Day)",
-  "2026-12-26": "Lapland, Rovaniemi area",
-  "2026-12-27": "Ranua (glass igloo)",
+  "2026-12-26": "Lapland (glass cabin)",
+  "2026-12-27": "Ranua → Kuusamo",
   "2026-12-28": "Lapland → Oulu → Helsinki",
   "2026-12-29": "Helsinki",
   "2026-12-30": "Helsinki",
@@ -104,9 +104,124 @@ export function fillMissingDayLocations(trip, seed) {
 export function applyNorthernLightsLocations(trips) {
   const trip = (trips || []).find((entry) => entry && entry.id === NORTHERN_LIGHTS_2026_ID);
   if (!trip) return false;
+  if (!trip.dayLocations || typeof trip.dayLocations !== "object" || Array.isArray(trip.dayLocations)) {
+    trip.dayLocations = {};
+  }
+  // One-time fill for a copy that was stored before places existed.
+  // Once any place is stored, a blank day is a clear and must stay blank.
+  const hasPlace = Object.values(trip.dayLocations).some((value) => String(value || "").trim());
+  if (hasPlace) return false;
   const changed = fillMissingDayLocations(trip, NORTHERN_LIGHTS_2026_LOCATIONS);
   if (changed) trip.updatedAt = Date.now();
   return changed;
+}
+
+function withoutStamp(item) {
+  if (!item || typeof item !== "object") return null;
+  const copy = { ...item };
+  delete copy.updatedAt;
+  return copy;
+}
+
+/**
+ * Which copy of one item to keep when the local save and the server both
+ * diverged from the same base. "remote" means a newer server edit wins.
+ * "same" means the content matches and nothing should be written.
+ */
+export function itemWriteWins(baseItem, remoteItem, localItem) {
+  if (!localItem) return "remote";
+  if (!remoteItem) return "local";
+  const localBody = stableStringify(withoutStamp(localItem));
+  const remoteBody = stableStringify(withoutStamp(remoteItem));
+  if (localBody === remoteBody) return "same";
+  const baseBody = stableStringify(withoutStamp(baseItem));
+  const localChanged = !baseItem || baseBody !== localBody;
+  const remoteChanged = !baseItem || baseBody !== remoteBody;
+  if (!localChanged) return "remote";
+  if (!remoteChanged) return "local";
+  return Number(remoteItem.updatedAt) > Number(localItem.updatedAt) ? "remote" : "local";
+}
+
+/** Keep a newer remote edit of an item this save also changed. Other items pass through. */
+export function resolveItemWrites(baseItems, remoteItems, localItems) {
+  const base = new Map((baseItems || []).map((item) => [item.id, item]));
+  const remote = new Map((remoteItems || []).map((item) => [item.id, item]));
+  const lost = [];
+  const items = (localItems || []).map((item) => {
+    const prior = base.get(item.id) || null;
+    const current = remote.get(item.id) || null;
+    const localChanged = !prior || stableStringify(withoutStamp(prior)) !== stableStringify(withoutStamp(item));
+    if (!localChanged) return item;
+    if (itemWriteWins(prior, current, item) === "remote" && current) {
+      lost.push({
+        id: item.id,
+        title: String(item.title || current.title || "Item"),
+        local: item,
+        remote: current,
+      });
+      return current;
+    }
+    return item;
+  });
+  return { items, lost };
+}
+
+/** Recent-changes line for an edit that lost to a newer edit of the same item. */
+export function keptNewerEditTrace(lost, now = Date.now(), salt = 0) {
+  const title = String(lost?.title || "Item").trim() || "Item";
+  return {
+    id: `kept-${lost?.id || "item"}-${now}-${salt}`,
+    at: now,
+    title: `${title} (newer edit kept)`.slice(0, 140),
+    fromDay: null,
+    toDay: null,
+    action: "edited",
+    itemId: String(lost?.id || ""),
+    tripId: String(lost?.remote?.tripId || lost?.local?.tripId || ""),
+    byName: "",
+    byUid: "",
+    positionsBefore: [],
+    positionsAfter: [],
+  };
+}
+
+/**
+ * Show offline item edits on top of the server snapshot.
+ * A newer remote copy of that same item wins, and is reported in `dropped`.
+ */
+export function overlayOfflineItems(state, outbox) {
+  const pending = outbox?.items && typeof outbox.items === "object" && !Array.isArray(outbox.items) ? outbox.items : {};
+  const extra = Array.isArray(outbox?.changes) ? outbox.changes : [];
+  const map = new Map((state?.items || []).map((item) => [item.id, item]));
+  const dropped = [];
+  for (const item of Object.values(pending)) {
+    if (!item?.id) continue;
+    const current = map.get(item.id) || null;
+    const winner = itemWriteWins(null, current, item);
+    if (winner === "remote" && current) {
+      dropped.push({
+        id: item.id,
+        title: String(item.title || current.title || "Item"),
+        local: item,
+        remote: current,
+      });
+      continue;
+    }
+    if (winner === "same") continue;
+    map.set(item.id, item);
+  }
+  const droppedIds = new Set(dropped.map((entry) => entry.id));
+  const changeLog = (state?.changeLog || []).slice();
+  const seen = new Set(changeLog.map((entry) => entry.id));
+  for (const change of extra) {
+    if (!change?.id || seen.has(change.id) || droppedIds.has(change.itemId)) continue;
+    changeLog.push(change);
+    seen.add(change.id);
+  }
+  return {
+    state: { ...(state || {}), items: [...map.values()], changeLog },
+    dropped,
+  };
 }
 
 export function isOwnChange(entry, viewer) {

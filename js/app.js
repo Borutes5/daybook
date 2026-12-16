@@ -67,6 +67,7 @@ const ui = {
   account: null,
   seen: { trips: {}, items: {} },
   scrollToday: false,
+  openOnToday: false,
   forceTop: false,
   scrollDay: null,
 };
@@ -83,6 +84,7 @@ let pendingImport = null;
 let pendingUpload = null;
 let toastTimer = 0;
 let applyingLocal = false;
+const recentDeletes = new Map();
 
 async function boot() {
   ui.online = navigator.onLine;
@@ -321,11 +323,119 @@ async function localHousehold() {
   }
 }
 
+const UPDATE_CACHE = `daybook-v${APP_VERSION}`;
+let updateRegistration = null;
+let pendingAppUpdate = false;
+let applyingAppUpdate = false;
+let sawController = false;
+
+function editingNow() {
+  if (savingSheet) return true;
+  return Boolean(document.querySelector(".sheet.is-editor, [data-sheet='trip'], [data-sheet='location']"));
+}
+
+function queueAppUpdate() {
+  pendingAppUpdate = true;
+  flushAppUpdate();
+}
+
+function flushAppUpdate() {
+  if (!pendingAppUpdate || applyingAppUpdate || editingNow()) return;
+  let stamped = 0;
+  try {
+    stamped = Number(sessionStorage.getItem("daybook-update-stamp") || 0);
+    if (Date.now() - stamped < 15000) {
+      pendingAppUpdate = false;
+      return;
+    }
+    sessionStorage.setItem("daybook-update-stamp", String(Date.now()));
+  } catch {
+    /* Private mode can refuse. A reload is still safe. */
+  }
+  applyingAppUpdate = true;
+  window.location.reload();
+}
+
+function askControllerCache(controller) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve(""), 1200);
+    channel.port1.onmessage = (event) => {
+      clearTimeout(timer);
+      resolve(String(event.data?.cache || ""));
+    };
+    try {
+      controller.postMessage({ type: "daybook-version" }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      resolve("");
+    }
+  });
+}
+
+async function checkForAppUpdate() {
+  if (!("serviceWorker" in navigator)) return;
+  flushAppUpdate();
+  if (navigator.onLine === false) return;
+  try {
+    // GitHub Pages serves sw.js with max-age=600. A reload fetch refreshes
+    // that HTTP cache so the browser's update check can see a new build.
+    await fetch("./sw.js", { cache: "reload" });
+  } catch {
+    /* Offline. The installed shell still runs. */
+  }
+  try {
+    updateRegistration = await navigator.serviceWorker.register("./sw.js");
+  } catch {
+    return;
+  }
+  try {
+    await updateRegistration.update();
+  } catch {
+    /* The next open tries again. */
+  }
+  if (updateRegistration.waiting) {
+    updateRegistration.waiting.postMessage({ type: "daybook-skip-waiting" });
+  }
+  const controller = navigator.serviceWorker.controller;
+  if (!controller) return;
+  const cacheName = await askControllerCache(controller);
+  if (cacheName && cacheName !== UPDATE_CACHE) queueAppUpdate();
+  else {
+    if (cacheName === UPDATE_CACHE) {
+      try {
+        sessionStorage.removeItem("daybook-update-stamp");
+      } catch {
+        /* Ignore. */
+      }
+    }
+    flushAppUpdate();
+  }
+}
+
 function registerSW() {
   if (!("serviceWorker" in navigator)) return;
-  navigator.serviceWorker.register("./sw.js").catch(() => {
-    /* The page still works online when the offline shell cannot install. */
+  sawController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!sawController) {
+      sawController = true;
+      return;
+    }
+    queueAppUpdate();
   });
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "daybook-updated") return;
+    if (event.ports[0]) event.ports[0].postMessage({ ack: true });
+    if (data.cache && data.cache !== UPDATE_CACHE) queueAppUpdate();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void checkForAppUpdate();
+  });
+  window.addEventListener("pageshow", () => {
+    void checkForAppUpdate();
+  });
+  void checkForAppUpdate();
 }
 
 function showFatal(error) {
@@ -363,6 +473,7 @@ async function handleAction(action, el) {
       ui.screen = "trips";
       ui.forceTop = true;
       ui.scrollToday = false;
+      ui.openOnToday = false;
       ui.scrollDay = null;
       closeSheet();
       render();
@@ -372,6 +483,7 @@ async function handleAction(action, el) {
       if (ui.view === next) return;
       releaseArrange();
       ui.view = next;
+      ui.openOnToday = false;
       ui.scrollToday = Boolean(trip && tripIncludesToday(trip));
       ui.forceTop = !ui.scrollToday;
       ui.scrollDay = null;
@@ -563,6 +675,10 @@ async function handleAction(action, el) {
       render();
       break;
     case "sign-out":
+      confirmSignOut();
+      break;
+    case "confirm-sign-out":
+      closeSheet();
       forgetLocalMode();
       pendingUpload = null;
       if (typeof adapter.signOut === "function") await adapter.signOut();
@@ -583,13 +699,15 @@ function currentTrip() {
 function openTrip(id) {
   const trip = state.trips.find((entry) => entry.id === id);
   if (!trip) return;
+  const onToday = tripIncludesToday(trip);
   ui.screen = "trip";
   ui.tripId = id;
   ui.view = "overview";
   ui.arrange = false;
-  ui.expanded = null;
-  ui.scrollToday = tripIncludesToday(trip);
-  ui.forceTop = !ui.scrollToday;
+  ui.expanded = onToday ? todayISO() : null;
+  ui.openOnToday = onToday;
+  ui.scrollToday = false;
+  ui.forceTop = !onToday;
   ui.scrollDay = null;
   closeSheet();
   render();
@@ -631,7 +749,12 @@ function render() {
   const boardLeft = board ? board.scrollLeft : 0;
   document.getElementById("app").innerHTML = view();
   saveSession();
-  if (ui.scrollToday) {
+  if (ui.openOnToday) {
+    ui.openOnToday = false;
+    ui.scrollToday = false;
+    ui.forceTop = false;
+    scrollBelowHeader(document.querySelector('section.day[data-today="1"]'));
+  } else if (ui.scrollToday) {
     ui.scrollToday = false;
     ui.forceTop = false;
     document.querySelector('[data-today="1"]')?.scrollIntoView({
@@ -669,6 +792,19 @@ function render() {
   }
   measureHeader();
   updateStuckHead();
+}
+
+function scrollBelowHeader(section) {
+  if (!section) return;
+  const topBar = document.querySelector(".top");
+  const offset = (topBar ? topBar.getBoundingClientRect().height : 0) + 8;
+  const rect = section.getBoundingClientRect();
+  const targetY = Math.max(0, Math.round(rect.top + window.scrollY - offset));
+  document.documentElement.style.overflowAnchor = "none";
+  window.scrollTo(0, targetY);
+  requestAnimationFrame(() => {
+    document.documentElement.style.overflowAnchor = "";
+  });
 }
 
 function measureHeader() {
@@ -975,6 +1111,11 @@ function closeSheet() {
   document.body.classList.remove("sheet-open");
   const root = document.getElementById("sheet-root");
   if (root) root.innerHTML = "";
+  setTimeout(flushAppUpdate, 0);
+}
+
+function confirmSignOut() {
+  openSheet(`<h2 id="sheet-title">Sign out?</h2><p>Cancel and you stay signed in.</p><button type="button" class="btn btn-danger btn-block" data-action="confirm-sign-out">Sign out</button><button type="button" class="btn btn-primary btn-block" data-action="close-sheet">Cancel</button>`, "[data-action='close-sheet']");
 }
 
 function openTripForm(trip) {
@@ -1490,22 +1631,26 @@ async function deleteItem(id) {
   if (!item) return;
   const trip = state.trips.find((entry) => entry.id === item.tripId);
   const key = trip ? bucketDay(trip, item.day) : null;
-  const title = item.title;
+  const snapshot = JSON.parse(JSON.stringify(item));
+  const positionsBefore = trip ? itemPositions(state.items, trip.id) : [];
   state.items = state.items.filter((entry) => entry.id !== id);
   if (trip) {
     itemsOnDay(trip, state.items, key).forEach((entry, index) => {
       entry.sortIndex = index;
     });
   }
-  recordChange({
+  const change = recordChange({
     action: "deleted",
-    title,
+    title: snapshot.title,
     itemId: id,
     tripId: trip?.id || "",
     fromDay: key,
     toDay: null,
   });
-  await commit("Item deleted");
+  if (change) recentDeletes.set(change.id, { item: snapshot, positionsBefore });
+  const saved = await commit();
+  if (saved && change) showDeleteToast(snapshot.title, change.id);
+  else if (change) recentDeletes.delete(change.id);
 }
 
 async function deleteTrip(id) {
@@ -1701,6 +1846,15 @@ function showMoveToast(title, day) {
   });
 }
 
+function showDeleteToast(title, changeId) {
+  const phrase = adapter?.kind === "firebase" ? ` · ${savePhrase()}` : "";
+  toast(`Deleted ${title}${phrase} · `, {
+    duration: 6000,
+    undoId: changeId,
+    force: true,
+  });
+}
+
 function seenStorageKey() {
   return `daybook-seen:${ui.account?.uid || "local"}`;
 }
@@ -1756,7 +1910,7 @@ function savePhrase() {
 
 function recordChange(entry) {
   if (!Array.isArray(state.changeLog)) state.changeLog = [];
-  state.changeLog.push({
+  const change = {
     id: uid(),
     at: Date.now(),
     title: entry.title,
@@ -1769,11 +1923,47 @@ function recordChange(entry) {
     byUid: entry.byUid ?? (ui.account?.uid || ""),
     positionsBefore: entry.positionsBefore || [],
     positionsAfter: entry.positionsAfter || [],
-  });
+  };
+  state.changeLog.push(change);
   if (state.changeLog.length > 50) state.changeLog = state.changeLog.slice(-50);
+  return state.changeLog.includes(change) ? change : null;
+}
+
+async function undoDelete(id) {
+  const pending = recentDeletes.get(id);
+  if (!pending || state.items.some((item) => item.id === pending.item.id)) {
+    recentDeletes.delete(id);
+    toast("That delete can't be undone.", { force: true });
+    return;
+  }
+  const restored = JSON.parse(JSON.stringify(pending.item));
+  restored.updatedAt = Date.now();
+  state.items.push(restored);
+  for (const pos of pending.positionsBefore) {
+    const item = state.items.find((candidate) => candidate.id === pos.id);
+    if (!item) continue;
+    item.day = pos.day ?? null;
+    item.sortIndex = Number(pos.sortIndex);
+  }
+  recentDeletes.delete(id);
+  const trip = state.trips.find((candidate) => candidate.id === restored.tripId);
+  recordChange({
+    action: "added",
+    title: restored.title,
+    itemId: restored.id,
+    tripId: restored.tripId,
+    fromDay: null,
+    toDay: trip ? bucketDay(trip, restored.day) : restored.day,
+  });
+  const saved = await commit();
+  if (saved) toast(`Restored ${restored.title}`, { force: true });
 }
 
 async function undoChange(id) {
+  if (recentDeletes.has(id)) {
+    await undoDelete(id);
+    return;
+  }
   const entry = (state.changeLog || []).find((change) => change.id === id);
   const latest = latestUndoableChange(state.changeLog, state.items);
   const item = entry && state.items.find((candidate) => candidate.id === entry.itemId);
@@ -1828,8 +2018,18 @@ function restoreSession() {
     ui.screen = "trip";
     ui.tripId = trip.id;
     ui.view = saved.view === "board" ? "board" : "overview";
-    ui.scrollToday = tripIncludesToday(trip);
-    ui.forceTop = !ui.scrollToday;
+    const onToday = tripIncludesToday(trip);
+    if (ui.view === "overview" && onToday) {
+      ui.expanded = todayISO();
+      ui.openOnToday = true;
+      ui.scrollToday = false;
+      ui.forceTop = false;
+    } else {
+      ui.expanded = null;
+      ui.openOnToday = false;
+      ui.scrollToday = onToday;
+      ui.forceTop = !onToday;
+    }
   } catch {
     /* Ignore a broken session value. */
   }
